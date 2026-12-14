@@ -1,0 +1,11 @@
+# Versions the GUI was tested with (macOS, Python 3.14). Python 3.11+ is required.
+# The trained model in artifacts/ was saved with scikit-learn 1.9.1 and pandas 3.x.
+pandas==3.1.1
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+matplotlib==3.11.2
+joblib==1.6.0
+streamlit==1.67.0
+pytest==9.2.0
+jupyter

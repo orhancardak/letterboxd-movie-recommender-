@@ -1,0 +1,11 @@
+{
+  "selected_genre_weight": 0.25,
+  "selected_pop_alpha": 8.0,
+  "evaluated_users": 7284,
+  "mean_relevant_per_user": 136.60873146622734,
+  "feature_dim": 20019,
+  "tfidf_vocabulary": 20000,
+  "runtime_seconds": 98.8,
+  "recall5_upper_bound": 0.1113,
+  "median_relevant_per_user": 103.0
+}

@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+venv/
+.venv/
+env/
+
+# OS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Data (download from Kaggle, see README)
+data/raw/*.csv
+data/processed/*
+!data/processed/users.pkl
