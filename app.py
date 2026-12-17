@@ -7,8 +7,8 @@ Run:   streamlit run app.py
 The GUI loads the SAME ContentRecommender object that evaluate.py trained and
 saved, so the recommendations shown here come from the model described in the
 report. A user ID (Letterboxd username) is entered, the "Recommend" button is
-pressed and the top-5 movies are displayed with their title, year, genres and
-a short overview.
+pressed and the top-5 movies are displayed with their title, year, genres,
+language, a short overview and their cosine similarity to the user profile.
 """
 import re
 
@@ -48,14 +48,19 @@ with st.sidebar:
     mode = st.radio("Ranking method",
                     ["Content + popularity (best)", "Pure content similarity"],
                     help="Both use cosine similarity between the user profile and the movie "
-                         "vectors (TF-IDF of the overview + one-hot genres). The first one also "
-                         f"weights the ranking by movie popularity (alpha = {TUNED_ALPHA:g}).")
+                         "vectors (weighted columns: overview TF-IDF, genres, language, country, "
+                         "decade, runtime, TMDB rating). The first one also weights the ranking "
+                         f"by movie popularity (alpha = {TUNED_ALPHA:g}).")
     st.divider()
     st.caption("Model")
     st.write(f"Catalog: **{len(rec.movies):,}** movies")
     st.write(f"Users: **{len(rec._users):,}**")
-    st.write(f"Features: **{rec.item_matrix.shape[1]:,}** (TF-IDF + 19 genres)")
+    st.write(f"Features: **{rec.item_matrix.shape[1]:,}**")
     st.write(f"Like threshold: rating ≥ **{rec.like_threshold:g}** / 10")
+    st.caption("Column weights")
+    st.dataframe(pd.DataFrame({"column": list(rec.feature_weights),
+                               "weight": [f"{w:g}" for w in rec.feature_weights.values()]}),
+                 hide_index=True)
 
 # ------------------------------------------------------------ main panel
 st.title("🎬 Letterboxd Movie Recommender")
@@ -104,7 +109,7 @@ if go:
             a, b = st.columns([5, 1])
             year = "" if pd.isna(r["year_released"]) else f" ({int(r['year_released'])})"
             a.markdown(f"### {r['rank']}. {r['movie_title']}{year}")
-            a.markdown(" ".join(f"`{g}`" for g in r["genres"]))
+            a.markdown(" ".join(f"`{g}`" for g in r["genres"]) + f" · language: `{r['original_language']}`")
             ov = r["overview"]
             a.write(ov if len(ov) <= 320 else ov[:317].rsplit(" ", 1)[0] + "…")
             a.caption(f"Because you liked: **{r['because_you_liked']}**")

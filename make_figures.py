@@ -53,13 +53,13 @@ def fig_pipeline():
     W, H = 44, 21
     L, R = 1, 55
     box(L, 79, W, H, "1  Raw data (Kaggle)", "movie_data: 285,504 movies\nratings: 11.08 M ratings\nusers: 8,139 users", GRAY)
-    box(R, 79, W, H, "2  Preprocessing", "broken rows, missing values,\nduplicates, catalog/user filters,\nper-user 80/20 split", BLUE)
-    box(R, 53, W, H, "3  Vectorization", "overview: TF-IDF (20,000)\ngenres: one-hot (19)\nweighted concat, L2-norm", BLUE)
+    box(R, 79, W, H, "2  Preprocessing", "broken rows, missing values,\nduplicate films merged, filters,\nper-user 80/20 split", BLUE)
+    box(R, 53, W, H, "3  Weighted columns", "overview TF-IDF, genres,\nlanguage, country, decade,\nruntime, TMDB rating", BLUE)
     box(L, 53, W, H, "4  User profile", "liked movies (r \u2265 7)\nweighted mean, w = r \u2212 6\nL2-normalised", BLUE)
     box(L, 27, W, H, "5  Similarity & top-5", "cosine(profile, movie)\n\u00d7 popularity^\u03b1\nrated removed, top 5", ORANGE)
     box(R, 27, W, H, "6  Streamlit GUI", "user ID + Recommend button\ntitle, year, genres\nmessage for unknown IDs", ORANGE)
-    box(L, 1, 98, 19, "Evaluation", "validation split of TRAIN: tune \u03bb and \u03b1 (MAP@5)\n"
-        "TEST (7,284 users): P@5, Recall@5/10, MAP@5 vs. baselines", AQUA)
+    box(L, 1, 98, 19, "Evaluation", "validation (TRAIN only): column weights + \u03b1,\n"
+        "similarity \u2265 0.70 with the best MAP@5; TEST: P@5, R@5/10, MAP@5", AQUA)
     arrow(L + W + 0.8, 89.5, R - 0.8, 89.5)
     arrow(R + W / 2, 78.2, R + W / 2, 74.8)
     arrow(R - 0.8, 63.5, L + W + 0.8, 63.5)
@@ -103,34 +103,48 @@ def fig_genres(movies):
 
 # ------------------------------------------------------------------ Fig. 4  results
 def fig_results(res):
-    metrics = ["Precision@5", "Recall@10", "MAP@5"]
+    metrics = ["Precision@5", "MAP@5", "Similarity@5"]
     names = res["Method"].tolist()
-    colors = [GRAY, GRAY, BLUE, BLUE, BLUE, ORANGE]
-    fig, axes = plt.subplots(3, 1, figsize=(COL_W, 3.7), sharex=False)
+    colors = [ORANGE if "all columns" in n else GRAY if n in ("Random", "Popularity") else BLUE for n in names]
+    fig, axes = plt.subplots(3, 1, figsize=(COL_W, 4.4))
     y = np.arange(len(names))[::-1]
     for ax, m, tag in zip(axes, metrics, "abc"):
-        ax.barh(y, res[m], color=colors, height=0.66)
-        for yi, v in zip(y, res[m]):
-            ax.text(v + res[m].max() * 0.015, yi, f"{v:.3f}", va="center", fontsize=5.8, color=INK)
+        vals = res[m].to_numpy(dtype=float)
+        ax.barh(y, np.nan_to_num(vals), color=colors, height=0.66)
+        top = np.nanmax(vals)
+        for yi, v in zip(y, vals):
+            ax.text((0 if np.isnan(v) else v) + top * 0.015, yi, "n/a" if np.isnan(v) else f"{v:.3f}",
+                    va="center", fontsize=5.6, color=MUTED if np.isnan(v) else INK)
         ax.set_title(f"({tag}) {m}", loc="left", fontsize=7.5)
-        ax.set_xlim(0, res[m].max() * 1.15); ax.grid(axis="y", visible=False)
-        ax.set_yticks(y); ax.set_yticklabels(names, fontsize=6.3)
+        ax.set_xlim(0, top * 1.17); ax.grid(axis="y", visible=False)
+        ax.set_yticks(y); ax.set_yticklabels(names, fontsize=5.9)
         ax.tick_params(axis="x", labelsize=6)
     fig.tight_layout(h_pad=0.5)
     save(fig, "fig4_results")
 
 
-def fig_tuning(tw, ta):
-    fig, axes = plt.subplots(1, 2, figsize=(COL_W, 1.5))
-    axes[0].plot(tw["genre_weight"], tw["MAP@5"], color=BLUE, lw=1.5, marker="o", ms=3.5)
-    b = tw.loc[tw["MAP@5"].idxmax()]
-    axes[0].plot(b["genre_weight"], b["MAP@5"], "o", ms=6, mfc="white", mec=ORANGE, mew=1.5)
-    axes[0].set_xlabel("Genre weight λ"); axes[0].set_ylabel("Validation MAP@5"); axes[0].set_title("(a) α = 0")
-    axes[1].plot(ta["pop_alpha"], ta["MAP@5"], color=BLUE, lw=1.5, marker="o", ms=3.5)
-    b = ta.loc[ta["MAP@5"].idxmax()]
-    axes[1].plot(b["pop_alpha"], b["MAP@5"], "o", ms=6, mfc="white", mec=ORANGE, mew=1.5)
-    axes[1].set_xlabel("Popularity exponent α"); axes[1].set_title("(b) λ = %.2g" % tw.loc[tw["MAP@5"].idxmax(), "genre_weight"])
-    fig.tight_layout(w_pad=1.0)
+def fig_tuning(search, summary):
+    """(a) every validation configuration: similarity vs MAP@5; (b) selected column weights."""
+    fig, axes = plt.subplots(1, 2, figsize=(COL_W, 1.75), gridspec_kw={"width_ratios": [1.15, 1]})
+    ax = axes[0]
+    ok = search["Similarity@5"] >= C.SIMILARITY_TARGET
+    ax.scatter(search.loc[~ok, "Similarity@5"], search.loc[~ok, "MAP@5"], s=8, color=GRAY, lw=0)
+    ax.scatter(search.loc[ok, "Similarity@5"], search.loc[ok, "MAP@5"], s=8, color=BLUE, lw=0)
+    ax.axvline(C.SIMILARITY_TARGET, color=MUTED, lw=0.8, ls="--")
+    ax.plot(summary["validation_similarity5"], summary["validation_map5"], "o", ms=7,
+            mfc="white", mec=ORANGE, mew=1.6)
+    ax.set_xlabel("Validation Similarity@5"); ax.set_ylabel("Validation MAP@5")
+    ax.set_title(f"(a) {len(search)} configurations", fontsize=7.5)
+    ax = axes[1]
+    w = summary["selected_weights"]
+    names = list(w)[::-1]
+    ax.barh(names, [w[n] for n in names], color=ORANGE, height=0.62)
+    for i, n in enumerate(names):
+        ax.text(w[n] + 0.08, i, f"{w[n]:g}", va="center", fontsize=6, color=INK)
+    ax.set_xlim(0, max(w.values()) * 1.25); ax.grid(axis="y", visible=False)
+    ax.tick_params(axis="y", labelsize=6.3)
+    ax.set_title(f"(b) selected weights (\u03b1 = {summary['selected_pop_alpha']:g})", fontsize=7.5)
+    fig.tight_layout(w_pad=0.8)
     save(fig, "fig5_tuning")
 
 
@@ -154,12 +168,12 @@ def main():
     fig_data(ratings, movies)
     fig_genres(movies)
     fig_results(res)
-    fig_tuning(pd.read_csv(C.RESULTS_DIR / "genre_weight_tuning.csv"), pd.read_csv(C.RESULTS_DIR / "pop_alpha_tuning.csv"))
+    s = json.loads((C.RESULTS_DIR / "eval_summary.json").read_text())
+    fig_tuning(pd.read_csv(C.RESULTS_DIR / "weight_search.csv"), s)
     pu = pd.read_csv(C.RESULTS_DIR / "per_user_scores.csv")
     fig_per_user(pu)
     # upper bound of Recall@5 (a user with |R| relevant movies can reach at most 5/|R|)
     ub = float(np.mean(np.minimum(5, pu["n_relevant"]) / pu["n_relevant"]))
-    s = json.loads((C.RESULTS_DIR / "eval_summary.json").read_text())
     s["recall5_upper_bound"] = round(ub, 4)
     s["median_relevant_per_user"] = float(pu["n_relevant"].median())
     (C.RESULTS_DIR / "eval_summary.json").write_text(json.dumps(s, indent=2))

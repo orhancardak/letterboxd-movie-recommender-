@@ -3,11 +3,18 @@ model.py
 --------
 Content-based recommender.
 
-1. Feature vectorization
+1. Feature vectorization (one block per column)
    - overview  -> TF-IDF (text_preprocessing.tokenize)
-   - genres    -> one-hot encoding (MultiLabelBinarizer)
-   - both blocks are L2-normalised, the genre block is multiplied by
-     GENRE_WEIGHT, they are stacked and every movie vector is L2-normalised.
+   - genres    -> one-hot (19 genres)
+   - language  -> one-hot original language (top 30 + "other")
+   - country   -> multi-hot production countries (top 40 + "other")
+   - decade    -> one-hot release decade
+   - runtime   -> one-hot runtime band
+   - rating    -> one-hot TMDB vote-average band
+   Every block is L2-normalised and multiplied by its column weight
+   (config.FEATURE_WEIGHTS); the blocks are stacked and every movie vector is
+   L2-normalised again, so the weights decide how much each column counts in
+   the cosine similarity.
 2. User profile
    - weighted mean of the vectors of the movies the user liked
      (rating >= LIKE_THRESHOLD); weight w_ui = r_ui - LIKE_THRESHOLD + 1
@@ -41,14 +48,48 @@ import config as C
 from text_preprocessing import tokenize
 
 
+FEATURES = ["overview", "genres", "language", "country", "decade", "runtime", "rating"]
+
+
+# ------------------------------------------------------------ column -> label lists
+def _top_or_other(label_lists, n):
+    """Keep the n most frequent labels, map the rest to 'other', empty -> 'unknown'."""
+    freq = pd.Series([v for lab in label_lists for v in lab]).value_counts()
+    keep = set(freq.index[:n])
+    return [[v if v in keep else "other" for v in lab] or ["unknown"] for lab in label_lists]
+
+
+def _band(values, edges, names):
+    """Numeric value -> band label, missing -> 'unknown'."""
+    out = []
+    for v in pd.to_numeric(pd.Series(values), errors="coerce"):
+        out.append(["unknown"] if pd.isna(v) else [names[int(np.searchsorted(edges, v, side="right"))]])
+    return out
+
+
+def column_labels(movies: pd.DataFrame) -> dict:
+    """Categorical labels of every non-text column (one list of labels per movie)."""
+    year = pd.to_numeric(movies["year_released"], errors="coerce")
+    return {
+        "genres": [list(g) for g in movies["genres"]],
+        "language": _top_or_other([[x] for x in movies["original_language"].astype(str)], C.TOP_LANGUAGES),
+        "country": _top_or_other([list(c) for c in movies["production_countries"]], C.TOP_COUNTRIES),
+        "decade": [["unknown"] if pd.isna(y) else [f"{int(y) // 10 * 10}s"] for y in year],
+        "runtime": _band(movies["runtime"], [80, 100, 120, 150],
+                         ["<80 min", "80-99 min", "100-119 min", "120-149 min", "150+ min"]),
+        "rating": _band(movies["vote_average"], [5, 6, 7, 8], ["<5", "5-6", "6-7", "7-8", "8+"]),
+    }
+
+
 class ContentRecommender:
-    def __init__(self, genre_weight: float = C.GENRE_WEIGHT, like_threshold: float = C.LIKE_THRESHOLD,
+    def __init__(self, feature_weights: dict | None = None, like_threshold: float = C.LIKE_THRESHOLD,
                  pop_alpha: float = C.POP_ALPHA):
-        self.genre_weight = genre_weight
+        self.feature_weights = dict(C.FEATURE_WEIGHTS if feature_weights is None else feature_weights)
         self.pop_alpha = pop_alpha
         self.like_threshold = like_threshold
         self.tfidf = None
-        self.mlb = None
+        self.blocks = {}            # column name -> L2-normalised block matrix
+        self.block_values = {}      # column name -> category names of the block
         self.movies = None          # catalog (DataFrame)
         self.item_matrix = None     # sparse (n_movies x n_features), rows L2-normalised
         self.movie_index = None     # movie_id -> row number
@@ -65,23 +106,31 @@ class ContentRecommender:
             max_df=C.TFIDF_MAX_DF, ngram_range=C.TFIDF_NGRAM_RANGE,
             sublinear_tf=True)
         self.text_matrix = self.tfidf.fit_transform(self.movies["overview"])      # already L2-normalised
+        self.blocks = {"overview": self.text_matrix}
+        self.block_values = {"overview": list(self.tfidf.get_feature_names_out())}
 
-        self.mlb = MultiLabelBinarizer()
-        self.genre_matrix = normalize(sp.csr_matrix(self.mlb.fit_transform(self.movies["genres"]),
-                                                    dtype=np.float64))
+        for name, labels in column_labels(self.movies).items():
+            mlb = MultiLabelBinarizer()
+            self.blocks[name] = normalize(sp.csr_matrix(mlb.fit_transform(labels), dtype=np.float64))
+            self.block_values[name] = list(mlb.classes_)
+        self.genre_matrix = self.blocks["genres"]
         self._combine()
         return self
 
     def _combine(self):
-        blocks = [self.text_matrix]
-        if self.genre_weight > 0:
-            blocks.append(self.genre_weight * self.genre_matrix)
+        """Weighted concatenation of the column blocks (zero-weight blocks are left out)."""
+        blocks = [w * self.blocks[n] for n, w in self.feature_weights.items() if w > 0]
         self.item_matrix = normalize(sp.hstack(blocks).tocsr())
 
-    def set_genre_weight(self, w: float):
-        """Change the text/genre balance without refitting TF-IDF."""
-        self.genre_weight = w
+    def set_feature_weights(self, weights: dict):
+        """Change the column weights without refitting the vectorizers."""
+        self.feature_weights = {n: float(weights.get(n, 0.0)) for n in FEATURES}
         self._combine()
+        return self
+
+    def set_item_matrix(self, matrix):
+        """Use an arbitrary item matrix (used for the single-block ablations)."""
+        self.item_matrix = normalize(sp.csr_matrix(matrix))
         return self
 
     # ------------------------------------------------------------ 2. profiles
@@ -160,7 +209,7 @@ class ContentRecommender:
         because = self.movies["movie_title"].to_numpy()[liked[sims.argmax(axis=1)]]
 
         out = self.movies.iloc[items][["movie_id", "movie_title", "year_released", "genres",
-                                       "overview", "image_url"]].copy()
+                                       "original_language", "overview", "image_url"]].copy()
         out.insert(0, "rank", np.arange(1, len(items) + 1))
         cos = self.score_users(np.array([u]))[0, items]
         out["similarity"] = np.round(cos, 4)                 # content (cosine) similarity
@@ -171,7 +220,9 @@ class ContentRecommender:
     def liked_movies(self, user_id: str, n: int = 10) -> pd.DataFrame:
         """The user's highest-rated movies (shown in the GUI as the profile)."""
         r = self.user_ratings[self.user_ratings["user_id"] == user_id]
-        r = r.sort_values("rating_val", ascending=False).head(n)
+        r = r.merge(self.movies[["movie_id", "movie_title"]], on="movie_id")
+        r = r.sort_values(["rating_val", "movie_title"], ascending=[False, True]).head(n)   # ties: A-Z
+        r = r.drop(columns="movie_title")
         return r.merge(self.movies[["movie_id", "movie_title", "year_released", "genres"]], on="movie_id")
 
     # ------------------------------------------------------------ persistence

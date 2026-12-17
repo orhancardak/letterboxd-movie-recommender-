@@ -1,8 +1,8 @@
 """
 evaluate.py
 -----------
-Step 3 of the pipeline: hyper-parameter selection on a validation split,
-final evaluation on the held-out test set, and the saved model used by the GUI.
+Step 2 of the pipeline: column-weight selection on a validation split, final
+evaluation on the held-out test set, and the saved model used by the GUI.
 
 Run:  python evaluate.py        (after prepare.py)
 
@@ -10,52 +10,73 @@ Protocol
   * Relevant items for a user = movies in that user's TEST set rated >= LIKE_THRESHOLD.
   * Candidate items = the whole catalog minus the user's TRAIN movies.
   * Only users with at least one relevant test movie are evaluated.
-  * The genre weight is chosen on a validation split cut out of the TRAIN set
-    (the test set is never used for tuning).
-Compared methods
-  * Random            - random ranking of unseen movies (lower bound)
-  * Popularity        - unseen movies ranked by number of likes in train
-  * CB genres only    - content-based, one-hot genre vectors only
-  * CB TF-IDF only    - content-based, overview TF-IDF vectors only
-  * CB TF-IDF+genres  - proposed content-based model (tuned genre weight)
-  * CB + popularity   - same similarity, ranking re-weighted by popularity^alpha
-                        (alpha tuned on validation)
+  * Similarity@5 = mean cosine similarity between the user profile and the five
+    recommended movies.
+
+Weight selection (validation only, the test set is never used for tuning)
+  * 2,000 users are sampled and their TRAIN ratings are split again 80/20.
+  * The overview (TF-IDF) block is the reference with weight 1; a random search
+    over the other column weights (genres, language, country, decade, runtime,
+    rating) and the popularity exponent alpha is followed by a coordinate-wise
+    refinement around the best configuration. The search does not depend on the
+    defaults in config.py, so it always selects the same weights.
+  * Rule: among all configurations whose Similarity@5 >= SIMILARITY_TARGET (0.70),
+    choose the one with the highest MAP@5.
+
+Compared methods on the test set
+  * Random, Popularity                         non-personalised baselines
+  * CB TF-IDF only / CB genres only            single-column content models
+  * CB TF-IDF + genres (+ popularity)          first version of the model
+  * CB all columns (+ popularity)              final model with tuned column weights
 """
 import json
 import time
 
 import numpy as np
 import pandas as pd
-import scipy.sparse as sp
-from sklearn.preprocessing import normalize
 
 import config as C
 from metrics import evaluate_lists
-from model import ContentRecommender
+from model import FEATURES, ContentRecommender
 from prepare import train_test_split_per_user
 
 EVAL_K = 10                     # lists of 10 are produced so Recall@10 can be reported
 BATCH = 1000
-WEIGHT_GRID = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]
-ALPHA_GRID = [0.0, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0]
 VAL_USERS = 2000                # users sampled for validation (speed)
+FIRST_VERSION = {"overview": 1.0, "genres": 0.25}   # first model: TF-IDF + genres (lambda = 0.25)
+FIRST_VERSION_ALPHA = 8.0
+TUNED = [n for n in FEATURES if n != "overview"]    # overview = reference block (weight 1)
 
 
+# ============================================================ helpers
 def relevant_sets(test: pd.DataFrame, users: pd.Index) -> list:
     liked = test[test["rating_val"] >= C.LIKE_THRESHOLD]
     g = liked.groupby("user_id")["movie_id"].apply(set)
     return [g.get(u, set()) for u in users]
 
 
-def content_lists(rec: ContentRecommender, users: pd.Index) -> list:
-    """Top-EVAL_K movie ids for each user, produced by the content model."""
+def eval_users(test, rec):
+    users = pd.Index(sorted(set(test["user_id"]) & set(rec._users)))
+    rel = relevant_sets(test, users)
+    keep = [i for i, r in enumerate(rel) if r]
+    return users[keep], [rel[i] for i in keep]
+
+
+def content_lists(rec: ContentRecommender, users: pd.Index):
+    """Top-EVAL_K movie ids per user and the mean cosine similarity of the top 5."""
     rows = rec._users.get_indexer(users)
     ids = rec.movies["movie_id"].to_numpy()
-    out = []
+    out, sims = [], []
     for s in range(0, len(rows), BATCH):
-        top, _ = rec.top_k_rows(rows[s:s + BATCH], EVAL_K)
+        S = rec.score_users(rows[s:s + BATCH])                    # cosine similarity
+        F = S * rec.popularity ** rec.pop_alpha if rec.pop_alpha > 0 else S.copy()
+        R = rec.rated[rows[s:s + BATCH]].tocoo()
+        F[R.row, R.col] = -np.inf                                 # exclude rated movies
+        top = np.argpartition(-F, EVAL_K, axis=1)[:, :EVAL_K]
+        top = np.take_along_axis(top, np.take_along_axis(F, top, 1).argsort(1)[:, ::-1], 1)
         out.extend([list(ids[t]) for t in top])
-    return out
+        sims.append(np.take_along_axis(S, top[:, :C.TOP_K], 1))
+    return out, float(np.vstack(sims).mean())
 
 
 def popularity_lists(rec: ContentRecommender, train: pd.DataFrame, users: pd.Index) -> list:
@@ -85,23 +106,65 @@ def random_lists(rec: ContentRecommender, users: pd.Index, seed=C.RANDOM_SEED) -
     return out
 
 
-def with_item_matrix(rec: ContentRecommender, matrix):
-    rec.item_matrix = normalize(matrix.tocsr())
+def configure(rec, weights: dict, alpha: float):
+    rec.set_feature_weights(weights)
+    rec.pop_alpha = alpha
     return rec
 
 
-def _alpha(rec, a):
-    rec.pop_alpha = a
-    return rec
+# ============================================================ weight search
+def search_weights(rec, vu, vrel):
+    """Random search + coordinate refinement of the column weights and alpha."""
+    log, cache = [], {}
+
+    def run(w, a):
+        key = (tuple(w[n] for n in FEATURES), a)
+        if key not in cache:
+            lists, sim = content_lists(configure(rec, w, a), vu)
+            m, _ = evaluate_lists(lists, vrel, C.TOP_K)
+            cache[key] = {**{f"w_{n}": w[n] for n in FEATURES}, "pop_alpha": a,
+                          "Similarity@5": sim, **m}
+            log.append(cache[key])
+        return cache[key]
+
+    def better(r, best):           # the selection rule
+        ok_r, ok_b = r["Similarity@5"] >= C.SIMILARITY_TARGET, best["Similarity@5"] >= C.SIMILARITY_TARGET
+        return (ok_r, r["MAP@5"]) > (ok_b, best["MAP@5"])
+
+    rng = np.random.default_rng(C.RANDOM_SEED)
+    start = [({**dict.fromkeys(FEATURES, 0.0), **FIRST_VERSION}, FIRST_VERSION_ALPHA)]
+    for _ in range(C.N_RANDOM_CONFIGS):
+        w = {"overview": 1.0, **{n: float(rng.choice(C.WEIGHT_GRID)) for n in TUNED}}
+        start.append((w, float(rng.choice(C.ALPHA_GRID))))
+    best = None
+    for i, (w, a) in enumerate(start):
+        r = run(w, a)
+        if best is None or better(r, best):
+            best, best_w, best_a = r, dict(w), a
+        if (i + 1) % 20 == 0:
+            print(f"  random search {i + 1}/{len(start)}: best so far Similarity@5="
+                  f"{best['Similarity@5']:.3f} MAP@5={best['MAP@5']:.4f}")
+
+    for rnd in range(2):                                          # coordinate refinement
+        improved = False
+        for n in TUNED:
+            for v in C.WEIGHT_GRID:
+                w = {**best_w, n: float(v)}
+                r = run(w, best_a)
+                if better(r, best):
+                    best, best_w, improved = r, w, True
+        for a in C.ALPHA_GRID:
+            r = run(best_w, float(a))
+            if better(r, best):
+                best, best_a, improved = r, float(a), True
+        print(f"  refinement round {rnd + 1}: Similarity@5={best['Similarity@5']:.3f} "
+              f"MAP@5={best['MAP@5']:.4f}  weights={best_w} alpha={best_a}")
+        if not improved:
+            break
+    return best_w, best_a, best, pd.DataFrame(log)
 
 
-def eval_users(test, rec):
-    users = pd.Index(sorted(set(test["user_id"]) & set(rec._users)))
-    rel = relevant_sets(test, users)
-    keep = [i for i, r in enumerate(rel) if r]
-    return users[keep], [rel[i] for i in keep]
-
-
+# ============================================================ main
 def main():
     t0 = time.time()
     C.RESULTS_DIR.mkdir(exist_ok=True)
@@ -111,81 +174,69 @@ def main():
     test = pd.read_pickle(C.PROCESSED_DIR / "test.pkl")
 
     rec = ContentRecommender().fit_features(movies)
-    print(f"Item matrix {rec.item_matrix.shape}, TF-IDF vocabulary {len(rec.tfidf.vocabulary_)}")
+    print("Column blocks:", {n: len(v) for n, v in rec.block_values.items()})
 
-    # ------------------------------------------------ 1. validation: choose genre weight
+    # ------------------------------------------------ 1. validation: choose the column weights
     rng = np.random.default_rng(C.RANDOM_SEED)
     val_users = rng.choice(train["user_id"].unique(), VAL_USERS, replace=False)
     sub = train[train["user_id"].isin(set(val_users))]
     sub_train, sub_val = train_test_split_per_user(sub, C.TEST_SIZE, C.RANDOM_SEED + 1)
     rec.fit_ratings(sub_train)
     vu, vrel = eval_users(sub_val, rec)
-    tuning = []
-    for w in WEIGHT_GRID:
-        rec.set_genre_weight(w)
-        m, _ = evaluate_lists(content_lists(rec, vu), vrel, C.TOP_K)
-        tuning.append({"genre_weight": w, **m})
-        print(f"  validation  genre_weight={w:<5} MAP@5={m['MAP@5']:.4f}  P@5={m['Precision@5']:.4f}")
-    tuning = pd.DataFrame(tuning)
-    best_w = float(tuning.loc[tuning["MAP@5"].idxmax(), "genre_weight"])
-    tuning.to_csv(C.RESULTS_DIR / "genre_weight_tuning.csv", index=False)
-    print("Selected genre weight:", best_w)
-
-    # popularity exponent alpha for the popularity-aware ranking (same validation split)
-    rec.set_genre_weight(best_w)
-    alpha_tuning = []
-    for a in ALPHA_GRID:
-        rec.pop_alpha = a
-        m, _ = evaluate_lists(content_lists(rec, vu), vrel, C.TOP_K)
-        alpha_tuning.append({"pop_alpha": a, **m})
-        print(f"  validation  pop_alpha={a:<5} MAP@5={m['MAP@5']:.4f}  P@5={m['Precision@5']:.4f}")
-    alpha_tuning = pd.DataFrame(alpha_tuning)
-    best_a = float(alpha_tuning.loc[alpha_tuning["MAP@5"].idxmax(), "pop_alpha"])
-    alpha_tuning.to_csv(C.RESULTS_DIR / "pop_alpha_tuning.csv", index=False)
-    rec.pop_alpha = 0.0
-    print("Selected popularity exponent:", best_a)
+    best_w, best_a, best_val, log = search_weights(rec, vu, vrel)
+    log.to_csv(C.RESULTS_DIR / "weight_search.csv", index=False)
+    print(f"Selected weights {best_w}, alpha {best_a} "
+          f"(validation Similarity@5={best_val['Similarity@5']:.3f}, MAP@5={best_val['MAP@5']:.4f}, "
+          f"{len(log)} configurations)")
 
     # ------------------------------------------------ 2. final evaluation on the test set
-    rec.set_genre_weight(best_w).fit_ratings(train)
+    rec.fit_ratings(train)
     users, rel = eval_users(test, rec)
-    print(f"Evaluated users: {len(users)}")
-
-    results, per_user = [], {}
+    print(f"Evaluated test users: {len(users)}")
+    only = lambda n: {**dict.fromkeys(FEATURES, 0.0), n: 1.0}       # noqa: E731
+    first = {**dict.fromkeys(FEATURES, 0.0), **FIRST_VERSION}
     methods = {
-        "Random": lambda: random_lists(rec, users),
-        "Popularity": lambda: popularity_lists(rec, train, users),
-        "CB (genres only)": lambda: content_lists(with_item_matrix(rec, rec.genre_matrix), users),
-        "CB (TF-IDF only)": lambda: content_lists(with_item_matrix(rec, rec.text_matrix), users),
-        "CB (TF-IDF + genres)": lambda: content_lists(rec.set_genre_weight(best_w), users),
-        "CB + popularity ranking": lambda: content_lists(_alpha(rec, best_a), users),
+        "Random": ("baseline", None, None),
+        "Popularity": ("baseline", None, None),
+        "CB (TF-IDF only)": ("cb", only("overview"), 0.0),
+        "CB (genres only)": ("cb", only("genres"), 0.0),
+        "CB (TF-IDF + genres)": ("cb", first, 0.0),
+        "CB (TF-IDF + genres) + popularity": ("cb", first, FIRST_VERSION_ALPHA),
+        "CB (all columns)": ("cb", best_w, 0.0),
+        "CB (all columns) + popularity": ("cb", best_w, best_a),
     }
-    for name, fn in methods.items():
+    results, per_user = [], {}
+    for name, (kind, w, a) in methods.items():
         t = time.time()
-        lists = fn()
+        if name == "Random":
+            lists, sim = random_lists(rec, users), np.nan
+        elif name == "Popularity":
+            lists, sim = popularity_lists(rec, train, users), np.nan
+        else:
+            lists, sim = content_lists(configure(rec, w, a), users)
         m, pu = evaluate_lists(lists, rel, C.TOP_K)
-        # catalog coverage: share of the catalog that appears in at least one top-5 list
         m["Coverage@5"] = len({x for l in lists for x in l[:C.TOP_K]}) / len(rec.movies)
+        m["Similarity@5"] = sim
         results.append({"Method": name, **m})
         per_user[name] = pu
-        print(f"  {name:22s} " + "  ".join(f"{k}={v:.4f}" for k, v in m.items()) + f"  ({time.time()-t:.0f}s)")
-    res = pd.DataFrame(results)
-    res.to_csv(C.RESULTS_DIR / "results.csv", index=False)
+        print(f"  {name:34s} " + "  ".join(f"{k}={v:.4f}" for k, v in m.items()) + f"  ({time.time()-t:.0f}s)")
+    pd.DataFrame(results).to_csv(C.RESULTS_DIR / "results.csv", index=False)
 
-    # per-user scores of the model used in the GUI (for the distribution figure)
-    best = per_user["CB + popularity ranking"]
-    pd.DataFrame({"user_id": users, "precision@5": best["precision"], "ap@5": best["ap"],
-                  "recall@5": best["recall"], "n_relevant": [len(r) for r in rel],
+    final = per_user["CB (all columns) + popularity"]
+    pd.DataFrame({"user_id": users, "precision@5": final["precision"], "ap@5": final["ap"],
+                  "recall@5": final["recall"], "n_relevant": [len(r) for r in rel],
                   "n_train": np.asarray(rec.rated[rec._users.get_indexer(users)].sum(axis=1)).ravel()}
                  ).to_csv(C.RESULTS_DIR / "per_user_scores.csv", index=False)
 
     # ------------------------------------------------ 3. final model for the GUI
-    # The GUI uses the same class and the same tuned parameters, but builds the
-    # profile from ALL of a user's ratings (train + test) because it is not evaluating.
-    rec.set_genre_weight(best_w)
-    rec.pop_alpha = best_a
-    rec.fit_ratings(ratings)
+    # Same class and tuned parameters; the profile is built from ALL of a user's
+    # ratings (train + test) because the GUI does not evaluate.
+    configure(rec, best_w, best_a).fit_ratings(ratings)
     rec.save()
-    summary = {"selected_genre_weight": best_w, "selected_pop_alpha": best_a, "evaluated_users": int(len(users)),
+    summary = {"selected_weights": best_w, "selected_pop_alpha": best_a,
+               "validation_similarity5": best_val["Similarity@5"], "validation_map5": best_val["MAP@5"],
+               "similarity_target": C.SIMILARITY_TARGET, "configurations_tried": int(len(log)),
+               "evaluated_users": int(len(users)),
                "mean_relevant_per_user": float(np.mean([len(r) for r in rel])),
                "feature_dim": int(rec.item_matrix.shape[1]),
                "tfidf_vocabulary": int(len(rec.tfidf.vocabulary_)),

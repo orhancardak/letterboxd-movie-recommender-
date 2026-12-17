@@ -1,15 +1,16 @@
 # 🎬 Letterboxd Movie Recommender
 
 **Content-based movie recommendation system built on 11 million Letterboxd ratings.**
-Given a Letterboxd username, it recommends five new movies whose plot and genres
-are most similar to the films that user rated highly, and explains each
+Given a Letterboxd username, it recommends five new movies whose content (plot,
+genres, language, country, decade, runtime and rating, each with its own tuned
+weight) is most similar to the films that user rated highly, and explains each
 recommendation with the liked movie it is closest to.
 
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9-F7931E?logo=scikitlearn&logoColor=white)
 ![pandas](https://img.shields.io/badge/pandas-3.1-150458?logo=pandas&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-GUI-FF4B4B?logo=streamlit&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-7%20passed-2ea44f)
+![Tests](https://img.shields.io/badge/tests-9%20passed-2ea44f)
 
 > Term project for **SENG413 Data Mining**, Ankara Science University (2026).
 >
@@ -21,44 +22,62 @@ recommendation with the liked movie it is closest to.
 
 ## Highlights
 
-- **Large real-world dataset:** 11.08 M ratings from 7,477 users on 285,504 movies, with real data-quality problems (broken CSV records, missing overviews and genres, erroneous runtimes) handled in a reproducible pipeline.
-- **Content-based model from scratch:** TF-IDF of cleaned plot overviews (with a Porter stemmer implemented in the project) and one-hot genre vectors, rating-weighted user profiles, cosine-similarity ranking.
-- **Rigorous evaluation:** per-user 80/20 hold-out, hyper-parameters tuned on a validation split taken only from training data, Precision@5, Recall@5/10 and MAP@5 against random and popularity baselines, plus feature ablations.
-- **Best model beats a strong popularity baseline** (MAP@5 0.366 vs. 0.350) while recommending 3× more distinct movies.
+- **Large real-world dataset:** 11.08 M ratings from 7,477 users on 285,504 movies, with real data-quality problems (broken CSV records, missing overviews and genres, erroneous runtimes, and 9,011 films listed under several Letterboxd pages) handled in a reproducible pipeline.
+- **Content-based model from scratch:** seven content columns, each encoded as its own block (TF-IDF of the cleaned plot overview with a Porter stemmer implemented in the project, one-hot genres, language, country, decade, runtime and rating) and combined with **tuned column weights**; rating-weighted user profiles and cosine-similarity ranking.
+- **Weight tuning with a clear rule:** a random search plus coordinate refinement over 221 configurations on validation data picks the most accurate weights whose recommendations reach a mean cosine similarity ≥ 0.70.
+- **Results:** mean similarity of the recommendations raised from **0.18 to 0.71**, best accuracy of all methods (MAP@5 0.374 vs. 0.354 for popularity), and the pure content model's accuracy doubled.
+- **Rigorous evaluation:** per-user 80/20 hold-out, test set used once, Precision@5, Recall@5/10 and MAP@5 against random and popularity baselines and earlier model versions.
 - **Fully reproducible:** fixed seeds and pinned versions; re-running the pipeline from the raw data gives exactly the reported numbers.
 - **Interactive Streamlit GUI** with input validation, two ranking modes and an explanation ("because you liked …") for every recommendation.
 
 ## Results
 
-Test set: 7,284 users, 1.77 M held-out ratings. A movie counts as relevant if the user rated it ≥ 7/10.
+Test set: 7,283 users, 1.76 M held-out ratings. A movie counts as relevant if the user rated it ≥ 7/10. *Similarity* is the mean cosine similarity between the user profile and the five recommended movies.
 
-| Method | Precision@5 | Recall@5 | Recall@10 | MAP@5 | Hit rate@5 | Catalog coverage |
-|---|---|---|---|---|---|---|
-| Random | 0.011 | 0.000 | 0.001 | 0.005 | 0.050 | 90.6 % |
-| Popularity | 0.422 | 0.022 | 0.040 | 0.350 | 0.773 | 0.4 % |
-| Content-based (genres only) | 0.020 | 0.001 | 0.002 | 0.010 | 0.087 | 24.1 % |
-| Content-based (TF-IDF only) | 0.023 | 0.003 | 0.005 | 0.013 | 0.102 | 10.7 % |
-| Content-based (TF-IDF + genres) | 0.027 | 0.003 | 0.005 | 0.015 | 0.121 | 11.1 % |
-| **Content-based + popularity ranking** | **0.442** | **0.026** | **0.045** | **0.366** | **0.812** | 1.1 % |
+| Method | Precision@5 | Recall@5 | Recall@10 | MAP@5 | Hit rate@5 | Catalog coverage | Similarity |
+|---|---|---|---|---|---|---|---|
+| Random | 0.010 | 0.000 | 0.001 | 0.005 | 0.049 | 90.3 % | – |
+| Popularity | 0.426 | 0.022 | 0.040 | 0.354 | 0.775 | 0.4 % | – |
+| Content-based: TF-IDF only | 0.024 | 0.004 | 0.005 | 0.013 | 0.105 | 10.8 % | 0.16 |
+| Content-based: genres only | 0.020 | 0.001 | 0.002 | 0.010 | 0.090 | 24.6 % | 0.84 |
+| Content-based: TF-IDF + genres (first version) | 0.027 | 0.003 | 0.005 | 0.014 | 0.120 | 11.2 % | 0.24 |
+| … + popularity ranking (first version) | 0.445 | 0.026 | 0.045 | 0.370 | 0.808 | 1.1 % | 0.18 |
+| Content-based: 7 weighted columns | 0.054 | 0.003 | 0.006 | 0.029 | 0.218 | 12.9 % | 0.76 |
+| **… + popularity ranking (final model)** | **0.446** | **0.024** | **0.041** | **0.374** | **0.808** | **1.5 %** | **0.71** |
 
 <p align="center"><img src="figures/fig4_results.png" width="430" alt="Results comparison"></p>
 
 **What the numbers say**
 
-- Pure content similarity is 2.6× (Precision@5) and 2.9× (MAP@5) better than random, and combining plot text with genres beats either one alone.
-- The users in this dataset are very active and mostly watch well-known films, so popularity is a hard baseline. Re-weighting the content similarity with a popularity prior (`score = cosine × popularity^α`) gives the best result on every accuracy metric, and 81 % of users get at least one relevant movie in their top 5.
-- Recall is low for every method by construction: users have 137 relevant test movies on average, so even a perfect top-5 list reaches at most Recall@5 = 0.111.
+- Weighting all seven columns lifts the similarity of the recommendations from 0.18 to 0.71 while keeping the best accuracy. The release decade, genres and runtime get the largest weights: users prefer films of particular periods, genres and lengths.
+- The pure content model (no popularity) improves the most: Precision@5 0.027 → 0.054 and MAP@5 0.014 → 0.029.
+- Similarity can be pushed to 0.95 by weighting language and country heavily, but then almost every English-language US film looks alike and accuracy drops — so the weights are chosen by accuracy subject to similarity ≥ 0.70.
+- The users in this dataset are very active and mostly watch well-known films, so popularity is a hard baseline; re-weighting the content similarity with a popularity prior (`score = cosine × popularity^α`) beats it.
+- Recall is low for every method by construction: users have 136 relevant test movies on average, so even a perfect top-5 list reaches at most Recall@5 = 0.112.
 
 ## How it works
 
 <p align="center"><img src="figures/fig1_pipeline.png" width="430" alt="Pipeline"></p>
 
-1. **Preprocessing** (`prepare.py`): repairs records broken by stray carriage returns, handles missing values, duplicates and erroneous runtimes, keeps movies with ≥ 100 ratings and usable content (15,522 movies) and users with ≥ 20 ratings (7,286 users), then makes a per-user 80/20 split with a fixed seed.
+1. **Preprocessing** (`prepare.py`): repairs records broken by stray carriage returns, handles missing values, duplicates and erroneous runtimes, merges films listed under several Letterboxd pages (same overview and year, e.g. theatrical and extended cut), keeps movies with ≥ 100 ratings and usable content (15,420 movies) and users with ≥ 20 ratings (7,286 users), then makes a per-user 80/20 split with a fixed seed.
 2. **Text cleaning** (`text_preprocessing.py`): lowercasing, punctuation and digit removal, tokenization, stop-word removal and Porter stemming.
-3. **Feature vectors** (`model.py`): TF-IDF of the overview (unigrams and bigrams, 20,000 terms) and one-hot genres (19), each L2-normalized, combined with a genre weight λ.
+3. **Weighted columns** (`model.py`): every column is encoded as its own L2-normalized block and multiplied by its weight:
+
+   | Column | Encoding | Weight |
+   |---|---|---|
+   | overview | TF-IDF (unigrams + bigrams, 20,000 terms) | 1 (reference) |
+   | genres | one-hot (19) | 3 |
+   | original language | one-hot (top 30 + other) | 1 |
+   | production countries | multi-hot (top 40 + other) | 0.5 |
+   | release decade | one-hot | 6 |
+   | runtime | one-hot band | 2 |
+   | TMDB vote average | one-hot band | 0.25 |
+
 4. **User profile:** rating-weighted mean of the vectors of the movies the user liked (rating ≥ 7), with weight `r − 6`.
-5. **Ranking:** cosine similarity between profile and every movie, already-rated movies excluded, optionally multiplied by `popularity^α`; the top 5 are returned.
-6. **Tuning and evaluation** (`evaluate.py`): λ = 0.25 and α = 8 are chosen by MAP@5 on a validation split carved out of the training data; the test set is used once, for the final numbers.
+5. **Ranking:** cosine similarity between profile and every movie, already-rated movies excluded, optionally multiplied by `popularity^α` (α = 4); the top 5 are returned.
+6. **Tuning and evaluation** (`evaluate.py`): the column weights and α are chosen on a validation split carved out of the training data (rule: highest MAP@5 among configurations with similarity ≥ 0.70); the test set is used once, for the final numbers.
+
+<p align="center"><img src="figures/fig5_tuning.png" width="430" alt="Weight search"></p>
 
 The full write-up (IEEE conference format, 7 pages) is in [`docs/IEEE_report.pdf`](docs/IEEE_report.pdf).
 
@@ -80,11 +99,11 @@ Open http://localhost:8501, enter a username (e.g. `deathproof`) or pick an exam
 ## Reproduce everything from the raw data
 
 1. Download [Letterboxd Movie Ratings Data](https://www.kaggle.com/datasets/samlearner/letterboxd-movie-ratings-data) from Kaggle and put `movie_data.csv`, `ratings_export.csv` and `users_export.csv` into `data/raw/`.
-2. Run the pipeline (about 4 minutes on a laptop CPU):
+2. Run the pipeline (about 15 minutes on a laptop CPU, most of it the weight search):
 
 ```bash
-python prepare.py          # cleaning, filtering, 80/20 split
-python evaluate.py         # tuning, test evaluation, saves the model
+python prepare.py          # cleaning, duplicate merging, filtering, 80/20 split
+python evaluate.py         # weight search, test evaluation, saves the model
 python make_figures.py     # figures
 python -m pytest -q tests  # unit tests
 ```
@@ -95,12 +114,12 @@ Or open `letterboxd_recommender.ipynb`, which runs the same steps one by one and
 
 ```
 ├── app.py                       Streamlit GUI
-├── config.py                    all parameters (thresholds, split, seed, TF-IDF)
+├── config.py                    all parameters (thresholds, split, seed, column weights)
 ├── prepare.py                   loading, cleaning, filtering, train/test split
 ├── text_preprocessing.py        text cleaning and Porter stemmer
-├── model.py                     ContentRecommender: vectors, profiles, cosine, top-5
+├── model.py                     ContentRecommender: weighted columns, profiles, cosine, top-5
 ├── metrics.py                   Precision@k, Recall@k, MAP@k
-├── evaluate.py                  validation tuning, test evaluation, baselines
+├── evaluate.py                  weight search, test evaluation, baselines
 ├── make_figures.py              figures used in the report
 ├── letterboxd_recommender.ipynb step-by-step notebook with outputs
 ├── tests/                       unit tests
@@ -123,13 +142,13 @@ and was collected from public Letterboxd profiles, with movie metadata from TMDB
 
 ## 🇹🇷 Türkçe Özet
 
-**Letterboxd Film Öneri Sistemi**, Ankara Bilim Üniversitesi **SENG413 Veri Madenciliği** dersi için geliştirdiğim içerik tabanlı bir öneri sistemidir. Bir Letterboxd kullanıcı adı girildiğinde, kullanıcının yüksek puan verdiği filmlere konu ve tür olarak en çok benzeyen **5 yeni filmi** önerir ve her önerinin hangi beğenilen filme dayandığını gösterir.
+**Letterboxd Film Öneri Sistemi**, Ankara Bilim Üniversitesi **SENG413 Veri Madenciliği** dersi için geliştirdiğim içerik tabanlı bir öneri sistemidir. Bir Letterboxd kullanıcı adı girildiğinde, kullanıcının yüksek puan verdiği filmlere en çok benzeyen **5 yeni filmi** önerir ve her önerinin hangi beğenilen filme dayandığını gösterir.
 
-- **Veri:** Kaggle'daki Letterboxd veri seti; 7.477 kullanıcının 285.504 film üzerine verdiği 11,08 milyon puan. Bozuk kayıtlar, eksik ve tekrar eden veriler temizlendi; 15.522 filmlik bir katalog oluşturuldu.
-- **Yöntem:** Film özetleri için TF-IDF (Porter stemmer ile), türler için One-Hot kodlama, kullanıcı profili için puan ağırlıklı ortalama ve kosinüs benzerliği.
-- **Değerlendirme:** Kullanıcı bazlı %80/20 bölme; parametreler yalnızca eğitim verisinden ayrılan doğrulama kümesiyle seçildi. Precision@5, Recall ve MAP ile rastgele ve popülerlik yöntemleriyle karşılaştırıldı.
-- **Sonuç:** En iyi model **Precision@5 = 0,442** ve **MAP@5 = 0,366** ile güçlü popülerlik yöntemini geçiyor ve 3 kat daha çeşitli öneriler sunuyor. Kullanıcıların %81'i ilk 5 öneride beğeneceği en az bir film buluyor.
-- **Arayüz:** Streamlit ile hazırlanan GUI; kullanıcı adı girişi, iki sıralama modu ve hatalı giriş uyarıları içerir.
+- **Veri:** Kaggle'daki Letterboxd veri seti; 7.477 kullanıcının 285.504 film üzerine verdiği 11,08 milyon puan. Bozuk kayıtlar, eksik ve tekrar eden veriler temizlendi, birden fazla sayfada görünen 9.011 film kaydı birleştirildi; 15.420 filmlik bir katalog oluşturuldu.
+- **Yöntem:** Filmin 7 sütunu ayrı ayrı vektöre çevrildi: özet için TF-IDF (Porter stemmer ile), tür, dil, ülke, on yıl, süre ve TMDB puanı için One-Hot kodlama. Her sütunun **ağırlığı** doğrulama verisiyle ayarlandı. Kullanıcı profili puan ağırlıklı ortalama, benzerlik ölçüsü kosinüs benzerliği.
+- **Değerlendirme:** Kullanıcı bazlı %80/20 bölme; ağırlıklar yalnızca eğitim verisinden ayrılan doğrulama kümesiyle seçildi (kural: benzerliği ≥ 0,70 olanlar arasında en yüksek MAP@5). Precision@5, Recall ve MAP ile rastgele ve popülerlik yöntemleriyle karşılaştırıldı.
+- **Sonuç:** Önerilerin ortalama benzerliği **0,18'den 0,71'e** çıktı; final model **Precision@5 = 0,446** ve **MAP@5 = 0,374** ile tüm yöntemlerin en iyisi. Saf içerik modelinin doğruluğu 2 katına çıktı.
+- **Arayüz:** Streamlit ile hazırlanan GUI; kullanıcı adı girişi, iki sıralama modu, sütun ağırlıkları ve hatalı giriş uyarıları içerir.
 
 Çalıştırmak için yukarıdaki **Quick start** adımlarını izleyin. Projenin IEEE formatındaki raporu [`docs/IEEE_report.pdf`](docs/IEEE_report.pdf) dosyasındadır.
 

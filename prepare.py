@@ -6,6 +6,8 @@ Step 1 of the pipeline: data loading, cleaning, filtering and the train/test spl
 Run:  python prepare.py
 
 Input  : data/raw/movie_data.csv, ratings_export.csv, users_export.csv (Kaggle)
+Steps  : loading -> cleaning -> merging duplicate movies -> catalog / user
+         filters -> per-user 80/20 split
 Output : data/processed/movies.pkl        cleaned candidate catalog
          data/processed/ratings.pkl       cleaned ratings inside the catalog
          data/processed/train.pkl         80 % of every user's ratings
@@ -56,6 +58,11 @@ def parse_genres(value) -> list:
         return []
 
 
+def parse_list(value) -> list:
+    """JSON list column ('["France","Italy"]') -> python list; missing / malformed -> []."""
+    return parse_genres(value)
+
+
 def clean_movies(movies: pd.DataFrame, stats: dict) -> pd.DataFrame:
     stats["movies_raw"] = len(movies)
     stats["movies_missing_overview"] = int(movies["overview"].isna().sum())
@@ -64,7 +71,8 @@ def clean_movies(movies: pd.DataFrame, stats: dict) -> pd.DataFrame:
 
     # keep only the useful columns for a content-based recommender
     cols = ["movie_id", "movie_title", "genres", "overview", "original_language",
-            "year_released", "runtime", "popularity", "image_url"]
+            "production_countries", "year_released", "runtime", "vote_average",
+            "popularity", "image_url"]
     movies = movies[cols].copy()
 
     # remove rows without an id and duplicated ids
@@ -78,8 +86,10 @@ def clean_movies(movies: pd.DataFrame, stats: dict) -> pd.DataFrame:
                           .str.replace(r"\s+", " ", regex=True).str.strip())
     movies["movie_title"] = movies["movie_title"].fillna(movies["movie_id"]).astype(str).str.strip()
 
-    # categorical column: JSON string -> python list
+    # categorical columns: JSON string -> python list, missing language -> "unknown"
     movies["genres"] = movies["genres"].apply(parse_genres)
+    movies["production_countries"] = movies["production_countries"].apply(parse_list)
+    movies["original_language"] = movies["original_language"].fillna("unknown").astype(str)
 
     # numeric columns: erroneous values -> NaN
     rt = pd.to_numeric(movies["runtime"], errors="coerce")
@@ -87,6 +97,8 @@ def clean_movies(movies: pd.DataFrame, stats: dict) -> pd.DataFrame:
     stats["movies_erroneous_runtime"] = int(bad_rt.sum())
     movies["runtime"] = rt.mask(bad_rt)
     movies["year_released"] = pd.to_numeric(movies["year_released"], errors="coerce").astype("Int64")
+    va = pd.to_numeric(movies["vote_average"], errors="coerce")
+    movies["vote_average"] = va.mask((va <= 0) | (va > 10))      # 0 = "no TMDB votes"
     return movies.reset_index(drop=True)
 
 
@@ -106,7 +118,54 @@ def clean_ratings(ratings: pd.DataFrame, stats: dict) -> pd.DataFrame:
     return ratings.reset_index(drop=True)
 
 
-# ============================================================ 3. FILTERING
+# ============================================================ 3. DUPLICATE MOVIES
+def merge_duplicate_movies(movies: pd.DataFrame, ratings: pd.DataFrame, stats: dict):
+    """Merge records that describe the same film.
+
+    Letterboxd sometimes has several pages for one film (theatrical and extended
+    cut, a placeholder page created before release, a second page for the same
+    title), and some pages received the TMDB metadata of another film. Such
+    records have an identical overview and release year, so
+    the recommender cannot tell them apart (cosine similarity 1.0) and could
+    recommend a film the user has already rated under its other page.
+    Every group is merged into the record with the most ratings; the ratings of
+    the other records are moved to it (if a user rated both, the rating of the
+    kept record is used).
+    """
+    # Same overview + same year, and either the same title (ignoring case,
+    # punctuation and a leading "The") or a long overview (>= 25 words, e.g.
+    # "Un Flic" / "A Cop"). Short generic overviews with different titles are
+    # NOT merged: they are typically different short films of one series.
+    title = (movies["movie_title"].str.lower().str.replace(r"[^a-z0-9 ]", "", regex=True)
+             .str.replace(r"^the ", "", regex=True).str.strip())
+    long_text = movies["overview"].str.split().str.len() >= 25
+    key = (movies["overview"].str.lower() + "|" + movies["year_released"].astype(str) + "|"
+           + title.where(~long_text, "*"))
+    usable = movies["overview"].str.split().str.len() >= C.MIN_OVERVIEW_WORDS
+    counts = ratings["movie_id"].value_counts()
+    m = movies[usable].assign(_key=key[usable], _n=movies["movie_id"].map(counts).fillna(0))
+    m = m[m["_key"].duplicated(keep=False)].sort_values(["_key", "_n"], ascending=[True, False])
+    keep_id = m.groupby("_key")["movie_id"].transform("first")
+    mapping = dict(zip(m["movie_id"], keep_id))
+    mapping = {a: b for a, b in mapping.items() if a != b}
+
+    stats["duplicate_movie_groups"] = int(m["_key"].nunique())
+    stats["duplicate_movies_merged"] = len(mapping)
+    moved = ratings["movie_id"].isin(set(mapping))
+    stats["ratings_moved_to_merged_movie"] = int(moved.sum())
+
+    r = ratings.copy()
+    r.loc[moved, "movie_id"] = r.loc[moved, "movie_id"].map(mapping)   # only the few moved rows
+    # a user who rated both records: keep the rating of the kept record
+    both = r.duplicated(["user_id", "movie_id"], keep=False)
+    drop = both & moved
+    stats["ratings_dropped_user_rated_both"] = int(drop.sum())
+    r = r[~drop]
+    movies = movies[~movies["movie_id"].isin(set(mapping))].reset_index(drop=True)
+    return movies, r.reset_index(drop=True)
+
+
+# ============================================================ 4. FILTERING
 def build_catalog(movies: pd.DataFrame, ratings: pd.DataFrame, stats: dict) -> pd.DataFrame:
     """Candidate catalog = movies with enough ratings AND usable content features."""
     counts = ratings["movie_id"].value_counts()
@@ -136,7 +195,7 @@ def filter_ratings(ratings, catalog, stats):
     return r
 
 
-# ============================================================ 4. TRAIN / TEST
+# ============================================================ 5. TRAIN / TEST
 def train_test_split_per_user(ratings, test_size=C.TEST_SIZE, seed=C.RANDOM_SEED):
     """Per-user random 80/20 split.
 
@@ -175,6 +234,9 @@ def main():
     ratings = clean_ratings(load_ratings(), stats)
     users = load_users()
     stats["users_file_rows"] = len(users)
+
+    print("Merging duplicate movies ...")
+    movies, ratings = merge_duplicate_movies(movies, ratings, stats)
 
     print("Building candidate catalog ...")
     catalog = build_catalog(movies, ratings, stats)

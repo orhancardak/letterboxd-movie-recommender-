@@ -38,7 +38,28 @@ TFIDF_MAX_FEATURES = 20000
 TFIDF_MIN_DF = 2          # ignore terms that appear in only one overview
 TFIDF_MAX_DF = 0.5        # ignore terms that appear in more than half of the overviews
 TFIDF_NGRAM_RANGE = (1, 2)
-GENRE_WEIGHT = 0.25       # weight of the genre (one-hot) block vs. the text block (1.0);
-                          # selected on the validation split by evaluate.py
-POP_ALPHA = 0.0           # 0 = pure content-based ranking; > 0 = popularity-aware ranking
-                          # (the value used by the GUI is selected on the validation split)
+# ---------------------------------------------------------------- column (feature-block) weights
+# Every movie vector is built from these blocks; each block is L2-normalised and
+# multiplied by its weight. A weight of 0 removes the block. The overview (TF-IDF)
+# block is the reference (weight 1); evaluate.py selects the other weights on the
+# validation split (see SIMILARITY_TARGET). The values below are the selected ones
+# and are used when the model is built without tuning (e.g. in the notebook).
+FEATURE_WEIGHTS = {
+    "overview": 1.0,   # TF-IDF of the plot overview (reference block)
+    "genres": 3.0,     # one-hot genres (19)
+    "language": 1.0,   # one-hot original language (top 30 + "other")
+    "country": 0.5,    # multi-hot production countries (top 40 + "other")
+    "decade": 6.0,     # one-hot release decade (1870s ... 2020s)
+    "runtime": 2.0,    # one-hot runtime band (<80, 80-99, 100-119, 120-149, 150+ min)
+    "rating": 0.25,    # one-hot TMDB vote-average band (<5, 5-6, 6-7, 7-8, 8+)
+}
+TOP_LANGUAGES = 30
+TOP_COUNTRIES = 40
+POP_ALPHA = 4.0           # popularity exponent of the ranking (0 = pure content similarity)
+
+# ---------------------------------------------------------------- weight selection (evaluate.py)
+SIMILARITY_TARGET = 0.70  # choose the most accurate weights among those whose recommended
+                          # movies have a mean cosine similarity >= this value
+WEIGHT_GRID = [0, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6]
+ALPHA_GRID = [4, 6, 8]
+N_RANDOM_CONFIGS = 120    # random search, followed by a coordinate-wise refinement
