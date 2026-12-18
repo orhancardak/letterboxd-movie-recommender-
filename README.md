@@ -1,8 +1,8 @@
 # 🎬 Letterboxd Movie Recommender
 
 **Content-based movie recommendation system built on 11 million Letterboxd ratings.**
-Given a Letterboxd username, it recommends five new movies whose content (plot,
-genres, language, country, decade, runtime and rating, each with its own tuned
+Given a Letterboxd username, it recommends five new movies whose content (genres,
+plot, decade, rating, language, country and runtime, each with its own tuned
 weight) is most similar to the films that user rated highly, and explains each
 recommendation with the liked movie it is closest to.
 
@@ -10,7 +10,7 @@ recommendation with the liked movie it is closest to.
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-1.9-F7931E?logo=scikitlearn&logoColor=white)
 ![pandas](https://img.shields.io/badge/pandas-3.1-150458?logo=pandas&logoColor=white)
 ![Streamlit](https://img.shields.io/badge/Streamlit-GUI-FF4B4B?logo=streamlit&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-9%20passed-2ea44f)
+![Tests](https://img.shields.io/badge/tests-10%20passed-2ea44f)
 
 > Term project for **SENG413 Data Mining**, Ankara Science University (2026).
 >
@@ -23,12 +23,12 @@ recommendation with the liked movie it is closest to.
 ## Highlights
 
 - **Large real-world dataset:** 11.08 M ratings from 7,477 users on 285,504 movies, with real data-quality problems (broken CSV records, missing overviews and genres, erroneous runtimes, and 9,011 films listed under several Letterboxd pages) handled in a reproducible pipeline.
-- **Content-based model from scratch:** seven content columns, each encoded as its own block (TF-IDF of the cleaned plot overview with a Porter stemmer implemented in the project, one-hot genres, language, country, decade, runtime and rating) and combined with **tuned column weights**; rating-weighted user profiles and cosine-similarity ranking.
-- **Weight tuning with a clear rule:** a random search plus coordinate refinement over 221 configurations on validation data picks the most accurate weights whose recommendations reach a mean cosine similarity ≥ 0.70.
-- **Results:** mean similarity of the recommendations raised from **0.18 to 0.71**, best accuracy of all methods (MAP@5 0.374 vs. 0.354 for popularity), and the pure content model's accuracy doubled.
+- **Content-based model from scratch:** seven content columns, each encoded as its own block (TF-IDF of the cleaned plot overview, with a Porter stemmer implemented in the project, reduced to 100 LSA topics; one-hot genres, language, country, decade, runtime and rating) and combined with **tuned column weights**; rating-weighted user profiles and cosine-similarity ranking.
+- **Weight tuning with a clear rule:** 462 weight settings are tried on validation data; the chosen one has the best MAP@5 among those whose recommendations reach a mean cosine similarity ≥ 0.70 **and** where genres and plot carry real weight (genres ≥ 30 %, overview ≥ 10 % of the similarity, no column above 50 %).
+- **Results:** mean similarity **0.24 → 0.70**, Precision@5 **2.7×** and MAP@5 **2.7×** the first version, and recommendation lists that are varied instead of five copies of the same kind of film.
 - **Rigorous evaluation:** per-user 80/20 hold-out, test set used once, Precision@5, Recall@5/10 and MAP@5 against random and popularity baselines and earlier model versions.
 - **Fully reproducible:** fixed seeds and pinned versions; re-running the pipeline from the raw data gives exactly the reported numbers.
-- **Interactive Streamlit GUI** with input validation, two ranking modes and an explanation ("because you liked …") for every recommendation.
+- **Interactive Streamlit GUI** with input validation, an optional popularity-aware ranking and an explanation ("because you liked …") for every recommendation.
 
 ## Results
 
@@ -41,18 +41,18 @@ Test set: 7,283 users, 1.76 M held-out ratings. A movie counts as relevant if th
 | Content-based: TF-IDF only | 0.024 | 0.004 | 0.005 | 0.013 | 0.105 | 10.8 % | 0.16 |
 | Content-based: genres only | 0.020 | 0.001 | 0.002 | 0.010 | 0.090 | 24.6 % | 0.84 |
 | Content-based: TF-IDF + genres (first version) | 0.027 | 0.003 | 0.005 | 0.014 | 0.120 | 11.2 % | 0.24 |
-| … + popularity ranking (first version) | 0.445 | 0.026 | 0.045 | 0.370 | 0.808 | 1.1 % | 0.18 |
-| Content-based: 7 weighted columns | 0.054 | 0.003 | 0.006 | 0.029 | 0.218 | 12.9 % | 0.76 |
-| **… + popularity ranking (final model)** | **0.446** | **0.024** | **0.041** | **0.374** | **0.808** | **1.5 %** | **0.71** |
+| … + popularity ranking | 0.445 | 0.026 | 0.045 | 0.370 | 0.808 | 1.1 % | 0.18 |
+| **Content-based: 7 weighted columns (final model)** | **0.074** | **0.005** | **0.009** | **0.039** | **0.289** | **8.0 %** | **0.70** |
+| … + popularity ranking (optional) | 0.434 | 0.024 | 0.042 | 0.354 | 0.784 | 0.7 % | 0.62 |
 
 <p align="center"><img src="figures/fig4_results.png" width="430" alt="Results comparison"></p>
 
 **What the numbers say**
 
-- Weighting all seven columns lifts the similarity of the recommendations from 0.18 to 0.71 while keeping the best accuracy. The release decade, genres and runtime get the largest weights: users prefer films of particular periods, genres and lengths.
-- The pure content model (no popularity) improves the most: Precision@5 0.027 → 0.054 and MAP@5 0.014 → 0.029.
-- Similarity can be pushed to 0.95 by weighting language and country heavily, but then almost every English-language US film looks alike and accuracy drops — so the weights are chosen by accuracy subject to similarity ≥ 0.70.
-- The users in this dataset are very active and mostly watch well-known films, so popularity is a hard baseline; re-weighting the content similarity with a popularity prior (`score = cosine × popularity^α`) beats it.
+- The final model is the pure content model: it ranks unseen movies only by their similarity to what the user liked, as a content-based recommender should. Weighting the seven columns raises its similarity from 0.24 to 0.70 and its accuracy 2.7-fold (Precision@5 0.027 → 0.074, MAP@5 0.014 → 0.039); 29 % of the users find a movie they liked among the five recommendations.
+- **Genres** produce the largest part of the similarity (38 %), followed by the TMDB rating band (22 %), the decade (14 %) and the **plot overview** (10 %). The plot can only take a small share: two different overviews rarely share words, so a large plot weight pulls the similarity below 0.70. With LSA the plot still matters — it separates films of the same genre and period by subject.
+- Without the genre/overview rule, the search would let a single column take over (e.g. decade 67 %) and every list would contain five films of the same kind. With the rule, lists are far more varied (diversity 0.35 instead of 0.05).
+- The users in this dataset are very active and mostly watch well-known films, so popularity is a hard baseline for offline accuracy. Multiplying the similarity with a popularity prior (`score = cosine × popularity^α`) reaches the baseline's accuracy but recommends mostly blockbusters, so it is offered only as an option in the GUI.
 - Recall is low for every method by construction: users have 136 relevant test movies on average, so even a perfect top-5 list reaches at most Recall@5 = 0.112.
 
 ## How it works
@@ -63,23 +63,23 @@ Test set: 7,283 users, 1.76 M held-out ratings. A movie counts as relevant if th
 2. **Text cleaning** (`text_preprocessing.py`): lowercasing, punctuation and digit removal, tokenization, stop-word removal and Porter stemming.
 3. **Weighted columns** (`model.py`): every column is encoded as its own L2-normalized block and multiplied by its weight:
 
-   | Column | Encoding | Weight |
-   |---|---|---|
-   | overview | TF-IDF (unigrams + bigrams, 20,000 terms) | 1 (reference) |
-   | genres | one-hot (19) | 3 |
-   | original language | one-hot (top 30 + other) | 1 |
-   | production countries | multi-hot (top 40 + other) | 0.5 |
-   | release decade | one-hot | 6 |
-   | runtime | one-hot band | 2 |
-   | TMDB vote average | one-hot band | 0.25 |
+   | Column | Encoding | Weight | Share of similarity |
+   |---|---|---|---|
+   | genres | one-hot (19) | 1.5 | 38 % |
+   | TMDB vote average | one-hot band | 1 | 22 % |
+   | release decade | one-hot | 1 | 14 % |
+   | overview | TF-IDF (unigrams + bigrams, 20,000 terms) → LSA (100 topics) | 1.5 | 10 % |
+   | original language | one-hot (top 30 + other) | 0.5 | 8 % |
+   | production countries | multi-hot (top 40 + other) | 0.5 | 7 % |
+   | runtime | one-hot band | 0.25 | 1 % |
 
 4. **User profile:** rating-weighted mean of the vectors of the movies the user liked (rating ≥ 7), with weight `r − 6`.
-5. **Ranking:** cosine similarity between profile and every movie, already-rated movies excluded, optionally multiplied by `popularity^α` (α = 4); the top 5 are returned.
-6. **Tuning and evaluation** (`evaluate.py`): the column weights and α are chosen on a validation split carved out of the training data (rule: highest MAP@5 among configurations with similarity ≥ 0.70); the test set is used once, for the final numbers.
+5. **Ranking:** cosine similarity between profile and every movie, already-rated movies excluded; the top 5 are returned. (Optional: multiplied by `popularity^α`, α = 8.)
+6. **Tuning and evaluation** (`evaluate.py`): the column weights are chosen on a validation split carved out of the training data (rule: highest MAP@5 among settings with similarity ≥ 0.70, genres ≥ 30 %, overview ≥ 10 % and no column > 50 % of the similarity); the test set is used once, for the final numbers.
 
 <p align="center"><img src="figures/fig5_tuning.png" width="430" alt="Weight search"></p>
 
-The full write-up (IEEE conference format, 7 pages) is in [`docs/IEEE_report.pdf`](docs/IEEE_report.pdf).
+The full write-up (IEEE conference format) is in [`docs/IEEE_report.pdf`](docs/IEEE_report.pdf).
 
 ## Quick start
 
@@ -145,10 +145,10 @@ and was collected from public Letterboxd profiles, with movie metadata from TMDB
 **Letterboxd Film Öneri Sistemi**, Ankara Bilim Üniversitesi **SENG413 Veri Madenciliği** dersi için geliştirdiğim içerik tabanlı bir öneri sistemidir. Bir Letterboxd kullanıcı adı girildiğinde, kullanıcının yüksek puan verdiği filmlere en çok benzeyen **5 yeni filmi** önerir ve her önerinin hangi beğenilen filme dayandığını gösterir.
 
 - **Veri:** Kaggle'daki Letterboxd veri seti; 7.477 kullanıcının 285.504 film üzerine verdiği 11,08 milyon puan. Bozuk kayıtlar, eksik ve tekrar eden veriler temizlendi, birden fazla sayfada görünen 9.011 film kaydı birleştirildi; 15.420 filmlik bir katalog oluşturuldu.
-- **Yöntem:** Filmin 7 sütunu ayrı ayrı vektöre çevrildi: özet için TF-IDF (Porter stemmer ile), tür, dil, ülke, on yıl, süre ve TMDB puanı için One-Hot kodlama. Her sütunun **ağırlığı** doğrulama verisiyle ayarlandı. Kullanıcı profili puan ağırlıklı ortalama, benzerlik ölçüsü kosinüs benzerliği.
-- **Değerlendirme:** Kullanıcı bazlı %80/20 bölme; ağırlıklar yalnızca eğitim verisinden ayrılan doğrulama kümesiyle seçildi (kural: benzerliği ≥ 0,70 olanlar arasında en yüksek MAP@5). Precision@5, Recall ve MAP ile rastgele ve popülerlik yöntemleriyle karşılaştırıldı.
-- **Sonuç:** Önerilerin ortalama benzerliği **0,18'den 0,71'e** çıktı; final model **Precision@5 = 0,446** ve **MAP@5 = 0,374** ile tüm yöntemlerin en iyisi. Saf içerik modelinin doğruluğu 2 katına çıktı.
-- **Arayüz:** Streamlit ile hazırlanan GUI; kullanıcı adı girişi, iki sıralama modu, sütun ağırlıkları ve hatalı giriş uyarıları içerir.
+- **Yöntem:** Filmin 7 sütunu ayrı ayrı vektöre çevrildi: özet için TF-IDF (Porter stemmer ile) ve LSA (100 konu), tür, dil, ülke, on yıl, süre ve TMDB puanı için One-Hot kodlama. Her sütunun **ağırlığı** doğrulama verisiyle ayarlandı; benzerliğe en çok **tür** (%38) katkı veriyor, özet de %10 ile etkili. Kullanıcı profili puan ağırlıklı ortalama, benzerlik ölçüsü kosinüs benzerliği.
+- **Değerlendirme:** Kullanıcı bazlı %80/20 bölme; ağırlıklar yalnızca eğitim verisinden ayrılan doğrulama kümesiyle seçildi (kural: benzerlik ≥ 0,70, tür payı ≥ %30, özet payı ≥ %10, hiçbir sütun > %50 olanlar arasında en yüksek MAP@5). Precision@5, Recall ve MAP ile rastgele ve popülerlik yöntemleriyle karşılaştırıldı.
+- **Sonuç:** Önerilerin ortalama benzerliği **0,24'ten 0,70'e** çıktı; saf içerik modelinin doğruluğu **2,7 katına** çıktı (Precision@5 = 0,074, MAP@5 = 0,039) ve öneri listeleri çok daha çeşitli hale geldi.
+- **Arayüz:** Streamlit ile hazırlanan GUI; kullanıcı adı girişi, isteğe bağlı popülerlik sıralaması, sütun ağırlıkları ve hatalı giriş uyarıları içerir.
 
 Çalıştırmak için yukarıdaki **Quick start** adımlarını izleyin. Projenin IEEE formatındaki raporu [`docs/IEEE_report.pdf`](docs/IEEE_report.pdf) dosyasındadır.
 

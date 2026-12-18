@@ -39,18 +39,19 @@ except FileNotFoundError:
     st.error("Model files not found. Run `python prepare.py` and `python evaluate.py` first.")
     st.stop()
 
-TUNED_ALPHA = rec.pop_alpha
+TUNED_ALPHA = getattr(rec, "tuned_pop_alpha", C.POP_ALPHA)
 USER_RE = re.compile(r"^[A-Za-z0-9_\-\.]{1,40}$")
 
 # ------------------------------------------------------------ sidebar
 with st.sidebar:
     st.header("Settings")
     mode = st.radio("Ranking method",
-                    ["Content + popularity (best)", "Pure content similarity"],
-                    help="Both use cosine similarity between the user profile and the movie "
-                         "vectors (weighted columns: overview TF-IDF, genres, language, country, "
-                         "decade, runtime, TMDB rating). The first one also weights the ranking "
-                         f"by movie popularity (alpha = {TUNED_ALPHA:g}).")
+                    ["Content similarity (main model)", "Content + popularity"],
+                    help="Both use the cosine similarity between the user profile and the movie "
+                         "vectors (weighted columns: genres, overview TF-IDF/LSA, decade, TMDB "
+                         "rating band, language). The main model ranks by this similarity only; "
+                         "the second option also weights the ranking by movie popularity "
+                         f"(alpha = {TUNED_ALPHA:g}).")
     st.divider()
     st.caption("Model")
     st.write(f"Catalog: **{len(rec.movies):,}** movies")
@@ -59,7 +60,8 @@ with st.sidebar:
     st.write(f"Like threshold: rating ≥ **{rec.like_threshold:g}** / 10")
     st.caption("Column weights")
     st.dataframe(pd.DataFrame({"column": list(rec.feature_weights),
-                               "weight": [f"{w:g}" for w in rec.feature_weights.values()]}),
+                               "weight": [f"{w:g}" for w in rec.feature_weights.values()]}
+                              ).query("weight != '0'"),
                  hide_index=True)
 
 # ------------------------------------------------------------ main panel
@@ -97,7 +99,7 @@ if go:
     # ---------------- recommendation
     rec.pop_alpha = TUNED_ALPHA if mode.startswith("Content +") else 0.0
     recs = rec.recommend(user_id, k=C.TOP_K)
-    rec.pop_alpha = TUNED_ALPHA
+    rec.pop_alpha = 0.0
 
     name = users.set_index("user_id")["display_name"].get(user_id, None)
     n_rated = int(rec.rated[rec._users.get_loc(user_id)].sum())
@@ -113,7 +115,7 @@ if go:
             ov = r["overview"]
             a.write(ov if len(ov) <= 320 else ov[:317].rsplit(" ", 1)[0] + "…")
             a.caption(f"Because you liked: **{r['because_you_liked']}**")
-            b.metric("Similarity", f"{r['similarity']:.3f}")
+            b.metric("Similarity", f"{r['similarity']:.4f}")
 
     with st.expander("Movies this user rated highest (basis of the profile)"):
         liked = rec.liked_movies(user_id, 10)

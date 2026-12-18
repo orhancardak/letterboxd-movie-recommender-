@@ -1,23 +1,36 @@
 {
   "selected_weights": {
-    "overview": 1.0,
-    "genres": 3.0,
-    "language": 1.0,
+    "overview": 1.5,
+    "genres": 1.5,
+    "language": 0.5,
     "country": 0.5,
-    "decade": 6.0,
-    "runtime": 2.0,
-    "rating": 0.25
+    "decade": 1.0,
+    "runtime": 0.25,
+    "rating": 1.0
   },
-  "selected_pop_alpha": 4.0,
-  "validation_similarity5": 0.7102417543238082,
-  "validation_map5": 0.16219328993490237,
+  "selected_pop_alpha": 8.0,
+  "validation_similarity5": 0.7056750015117338,
+  "validation_map5": 0.029263895843765646,
+  "validation_shares": {
+    "overview": 0.10122092652660118,
+    "genres": 0.3826272283717679,
+    "language": 0.08170739217659764,
+    "country": 0.0667582733301282,
+    "decade": 0.1445479279270604,
+    "runtime": 0.00741618699095771,
+    "rating": 0.21572206467688693
+  },
+  "validation_diversity5": 0.3459315429939586,
+  "feasible_configurations": 27,
   "similarity_target": 0.7,
-  "configurations_tried": 221,
+  "configurations_tried": 462,
   "evaluated_users": 7283,
   "mean_relevant_per_user": 136.14321021557052,
-  "feature_dim": 20120,
+  "feature_dim": 220,
   "tfidf_vocabulary": 20000,
-  "runtime_seconds": 770.6,
+  "lsa_components": 100,
+  "lsa_explained_variance": 0.09079484263184005,
+  "runtime_seconds": 620.9,
   "recall5_upper_bound": 0.1124,
   "median_relevant_per_user": 103.0
 }

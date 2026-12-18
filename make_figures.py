@@ -54,12 +54,12 @@ def fig_pipeline():
     L, R = 1, 55
     box(L, 79, W, H, "1  Raw data (Kaggle)", "movie_data: 285,504 movies\nratings: 11.08 M ratings\nusers: 8,139 users", GRAY)
     box(R, 79, W, H, "2  Preprocessing", "broken rows, missing values,\nduplicate films merged, filters,\nper-user 80/20 split", BLUE)
-    box(R, 53, W, H, "3  Weighted columns", "overview TF-IDF, genres,\nlanguage, country, decade,\nruntime, TMDB rating", BLUE)
+    box(R, 53, W, H, "3  Weighted columns", "genres, overview\n(TF-IDF \u2192 LSA), decade, rating,\nlanguage, country, runtime", BLUE)
     box(L, 53, W, H, "4  User profile", "liked movies (r \u2265 7)\nweighted mean, w = r \u2212 6\nL2-normalised", BLUE)
-    box(L, 27, W, H, "5  Similarity & top-5", "cosine(profile, movie)\n\u00d7 popularity^\u03b1\nrated removed, top 5", ORANGE)
+    box(L, 27, W, H, "5  Similarity & top-5", "cosine(profile, movie)\n(optional \u00d7 popularity^\u03b1)\nrated removed, top 5", ORANGE)
     box(R, 27, W, H, "6  Streamlit GUI", "user ID + Recommend button\ntitle, year, genres\nmessage for unknown IDs", ORANGE)
-    box(L, 1, 98, 19, "Evaluation", "validation (TRAIN only): column weights + \u03b1,\n"
-        "similarity \u2265 0.70 with the best MAP@5; TEST: P@5, R@5/10, MAP@5", AQUA)
+    box(L, 1, 98, 19, "Evaluation", "validation (TRAIN only): similarity \u2265 0.70, genres \u2265 30 %,\n"
+        "overview \u2265 10 %, no column > 50 %  \u2192  best MAP@5\nTEST: P@5, R@5/10, MAP@5", AQUA)
     arrow(L + W + 0.8, 89.5, R - 0.8, 89.5)
     arrow(R + W / 2, 78.2, R + W / 2, 74.8)
     arrow(R - 0.8, 63.5, L + W + 0.8, 63.5)
@@ -124,10 +124,11 @@ def fig_results(res):
 
 
 def fig_tuning(search, summary):
-    """(a) every validation configuration: similarity vs MAP@5; (b) selected column weights."""
+    """(a) every validation configuration: similarity vs MAP@5; (b) column shares of the
+    similarity for the selected weights."""
     fig, axes = plt.subplots(1, 2, figsize=(COL_W, 1.75), gridspec_kw={"width_ratios": [1.15, 1]})
     ax = axes[0]
-    ok = search["Similarity@5"] >= C.SIMILARITY_TARGET
+    ok = search["feasible"].astype(bool)
     ax.scatter(search.loc[~ok, "Similarity@5"], search.loc[~ok, "MAP@5"], s=8, color=GRAY, lw=0)
     ax.scatter(search.loc[ok, "Similarity@5"], search.loc[ok, "MAP@5"], s=8, color=BLUE, lw=0)
     ax.axvline(C.SIMILARITY_TARGET, color=MUTED, lw=0.8, ls="--")
@@ -136,14 +137,15 @@ def fig_tuning(search, summary):
     ax.set_xlabel("Validation Similarity@5"); ax.set_ylabel("Validation MAP@5")
     ax.set_title(f"(a) {len(search)} configurations", fontsize=7.5)
     ax = axes[1]
-    w = summary["selected_weights"]
-    names = list(w)[::-1]
-    ax.barh(names, [w[n] for n in names], color=ORANGE, height=0.62)
+    w, sh = summary["selected_weights"], summary["validation_shares"]
+    names = sorted(w, key=lambda n: sh[n])
+    vals = [sh[n] * 100 for n in names]
+    ax.barh(names, vals, color=ORANGE, height=0.62)
     for i, n in enumerate(names):
-        ax.text(w[n] + 0.08, i, f"{w[n]:g}", va="center", fontsize=6, color=INK)
-    ax.set_xlim(0, max(w.values()) * 1.25); ax.grid(axis="y", visible=False)
-    ax.tick_params(axis="y", labelsize=6.3)
-    ax.set_title(f"(b) selected weights (\u03b1 = {summary['selected_pop_alpha']:g})", fontsize=7.5)
+        ax.text(vals[i] + 1, i, f"{vals[i]:.0f}% (w={w[n]:g})", va="center", fontsize=5.6, color=INK)
+    ax.set_xlim(0, max(vals) * 1.6); ax.grid(axis="y", visible=False)
+    ax.tick_params(axis="y", labelsize=6.3); ax.set_xlabel("Share of similarity (%)")
+    ax.set_title("(b) column shares (selected)", fontsize=7.5)
     fig.tight_layout(w_pad=0.8)
     save(fig, "fig5_tuning")
 

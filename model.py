@@ -4,7 +4,9 @@ model.py
 Content-based recommender.
 
 1. Feature vectorization (one block per column)
-   - overview  -> TF-IDF (text_preprocessing.tokenize)
+   - overview  -> TF-IDF (text_preprocessing.tokenize), reduced with LSA
+                  (truncated SVD, 100 topics) so that overviews about the same
+                  subject match even when they share few exact words
    - genres    -> one-hot (19 genres)
    - language  -> one-hot original language (top 30 + "other")
    - country   -> multi-hot production countries (top 40 + "other")
@@ -14,7 +16,8 @@ Content-based recommender.
    Every block is L2-normalised and multiplied by its column weight
    (config.FEATURE_WEIGHTS); the blocks are stacked and every movie vector is
    L2-normalised again, so the weights decide how much each column counts in
-   the cosine similarity.
+   the cosine similarity (a column's share is proportional to weight^2 times
+   its own similarity, see column_shares).
 2. User profile
    - weighted mean of the vectors of the movies the user liked
      (rating >= LIKE_THRESHOLD); weight w_ui = r_ui - LIKE_THRESHOLD + 1
@@ -24,8 +27,9 @@ Content-based recommender.
      vectors are unit length, cosine similarity = dot product.
 4. Recommendation (ranking)
    - remove movies the user has already rated and rank the rest.
-   - pure content-based model (pop_alpha = 0): rank by cosine similarity.
-   - popularity-aware variant (pop_alpha > 0):
+   - pure content-based model (pop_alpha = 0, the main model): rank by cosine
+     similarity.
+   - optional popularity-aware variant (pop_alpha > 0):
          score(u, i) = cos(p_u, v_i) * pop_i ** pop_alpha
      where pop_i = log(1 + #likes of movie i) / max(...), in [0, 1].
      The similarity is still purely content-based; popularity only re-weights
@@ -41,6 +45,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
+from sklearn.decomposition import TruncatedSVD
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.preprocessing import MultiLabelBinarizer, normalize
 
@@ -83,7 +88,7 @@ def column_labels(movies: pd.DataFrame) -> dict:
 
 class ContentRecommender:
     def __init__(self, feature_weights: dict | None = None, like_threshold: float = C.LIKE_THRESHOLD,
-                 pop_alpha: float = C.POP_ALPHA):
+                 pop_alpha: float = 0.0):
         self.feature_weights = dict(C.FEATURE_WEIGHTS if feature_weights is None else feature_weights)
         self.pop_alpha = pop_alpha
         self.like_threshold = like_threshold
@@ -106,8 +111,12 @@ class ContentRecommender:
             max_df=C.TFIDF_MAX_DF, ngram_range=C.TFIDF_NGRAM_RANGE,
             sublinear_tf=True)
         self.text_matrix = self.tfidf.fit_transform(self.movies["overview"])      # already L2-normalised
-        self.blocks = {"overview": self.text_matrix}
-        self.block_values = {"overview": list(self.tfidf.get_feature_names_out())}
+        # LSA: project the TF-IDF vectors onto the main latent topics
+        n = max(1, min(C.LSA_COMPONENTS, self.text_matrix.shape[1] - 1, len(self.movies) - 1))
+        self.svd = TruncatedSVD(n_components=n, random_state=C.RANDOM_SEED)
+        topics = normalize(self.svd.fit_transform(self.text_matrix))
+        self.blocks = {"overview": sp.csr_matrix(topics)}
+        self.block_values = {"overview": [f"topic {i + 1}" for i in range(n)]}
 
         for name, labels in column_labels(self.movies).items():
             mlb = MultiLabelBinarizer()
@@ -119,8 +128,11 @@ class ContentRecommender:
 
     def _combine(self):
         """Weighted concatenation of the column blocks (zero-weight blocks are left out)."""
-        blocks = [w * self.blocks[n] for n, w in self.feature_weights.items() if w > 0]
+        names = [n for n in FEATURES if self.feature_weights.get(n, 0) > 0]
+        blocks = [self.feature_weights[n] * self.blocks[n] for n in names]
         self.item_matrix = normalize(sp.hstack(blocks).tocsr())
+        ends = np.cumsum([0] + [self.blocks[n].shape[1] for n in names])
+        self.block_slices = {n: slice(a, b) for n, a, b in zip(names, ends[:-1], ends[1:])}
 
     def set_feature_weights(self, weights: dict):
         """Change the column weights without refitting the vectorizers."""
@@ -129,9 +141,24 @@ class ContentRecommender:
         return self
 
     def set_item_matrix(self, matrix):
-        """Use an arbitrary item matrix (used for the single-block ablations)."""
+        """Use an arbitrary item matrix (used for the raw TF-IDF ablations)."""
         self.item_matrix = normalize(sp.csr_matrix(matrix))
+        self.block_slices = {}
         return self
+
+    def column_shares(self, user_rows: np.ndarray, items: np.ndarray) -> dict:
+        """How much each column contributes to the cosine similarity between the
+        profiles of `user_rows` and their recommended movies `items` (n_users x k).
+        The cosine is a sum over columns, so the shares add up to 1."""
+        P = self.user_profiles(user_rows).toarray()
+        D = self._dense_items()
+        parts = dict.fromkeys(FEATURES, 0.0)
+        for j in range(items.shape[1]):
+            V = D[items[:, j]] if D is not None else self.item_matrix[items[:, j]].toarray()
+            for n, sl in self.block_slices.items():
+                parts[n] += float((P[:, sl] * V[:, sl]).sum())
+        total = sum(parts.values())
+        return {n: (v / total if total else 0.0) for n, v in parts.items()}
 
     # ------------------------------------------------------------ 2. profiles
     def fit_ratings(self, ratings: pd.DataFrame):
@@ -173,9 +200,20 @@ class ContentRecommender:
         return normalize(P)                                 # unit length -> cosine = dot product
 
     # ------------------------------------------------------------ 3+4. scores & ranking
+    def _dense_items(self):
+        """Dense copy of the item matrix when it is small (LSA + one-hot blocks)."""
+        X = self.item_matrix
+        if getattr(self, "_dense_src", None) is not X:
+            self._dense_src = X
+            self._dense = X.toarray() if X.shape[1] <= 2000 else None
+        return self._dense
+
     def score_users(self, user_rows: np.ndarray) -> np.ndarray:
         """Cosine similarity between each user's profile and every movie (dense)."""
         P = self.user_profiles(user_rows)
+        D = self._dense_items()
+        if D is not None:
+            return P.toarray() @ D.T
         return (P @ self.item_matrix.T).toarray()
 
     def rank_scores(self, user_rows: np.ndarray):
@@ -226,6 +264,28 @@ class ContentRecommender:
         return r.merge(self.movies[["movie_id", "movie_title", "year_released", "genres"]], on="movie_id")
 
     # ------------------------------------------------------------ persistence
+    def __getstate__(self):
+        # the combined item matrix and its dense cache are rebuilt from the blocks
+        state = dict(self.__dict__)
+        if self.block_slices:
+            state["item_matrix"] = None
+        state["_dense_src"] = state["_dense"] = None
+        if state.get("user_ratings") is not None:         # compact storage of the id columns
+            ur = state["user_ratings"].copy()
+            for c in ("user_id", "movie_id"):
+                ur[c] = ur[c].astype("category")
+            state["user_ratings"] = ur
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        if self.user_ratings is not None:
+            for c in ("user_id", "movie_id"):
+                if isinstance(self.user_ratings[c].dtype, pd.CategoricalDtype):
+                    self.user_ratings[c] = self.user_ratings[c].astype(str)
+        if self.item_matrix is None:
+            self._combine()
+
     def save(self, path=C.ARTIFACT_DIR / "recommender.joblib"):
         path.parent.mkdir(parents=True, exist_ok=True)
         joblib.dump(self, path, compress=3)

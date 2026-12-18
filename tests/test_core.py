@@ -109,3 +109,11 @@ def test_column_weights_change_the_similarity(toy_model):
 def test_unknown_user_raises(toy_model):
     with pytest.raises(KeyError):
         toy_model.recommend("nobody")
+
+
+def test_column_shares_add_up_to_one(toy_model):
+    rows = np.arange(len(toy_model._users))
+    items = np.tile(np.arange(2), (len(rows), 1))
+    shares = toy_model.column_shares(rows, items)
+    assert sum(shares.values()) == pytest.approx(1.0)
+    assert all(shares[n] == 0 for n, w in toy_model.feature_weights.items() if w == 0)
