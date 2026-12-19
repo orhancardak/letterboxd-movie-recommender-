@@ -57,7 +57,6 @@ FEATURE_WEIGHTS = {
 }
 TOP_LANGUAGES = 30
 TOP_COUNTRIES = 40
-POP_ALPHA = 8.0           # popularity exponent of the optional popularity-aware ranking
 
 # ---------------------------------------------------------------- weight selection (evaluate.py)
 # Among all weight settings that satisfy every condition below, the one with the
@@ -69,4 +68,3 @@ MIN_COLUMN_SHARE = {"genres": 0.30, "overview": 0.10}   # the content columns mu
 CORE_GRID = {"overview": [1, 1.5, 2, 3], "genres": [1, 1.5, 2, 3],
              "language": [0, 0.5, 1], "decade": [0, 0.5, 1], "rating": [0, 0.5, 1]}
 WEIGHT_GRID = [0, 0.25, 0.5, 1, 1.5, 2, 3, 4, 6]
-ALPHA_GRID = [1, 2, 4, 6, 8]

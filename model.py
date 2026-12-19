@@ -26,14 +26,8 @@ Content-based recommender.
    - cosine similarity between the profile and every movie vector. Because all
      vectors are unit length, cosine similarity = dot product.
 4. Recommendation (ranking)
-   - remove movies the user has already rated and rank the rest.
-   - pure content-based model (pop_alpha = 0, the main model): rank by cosine
+   - remove movies the user has already rated and rank the rest by cosine
      similarity.
-   - optional popularity-aware variant (pop_alpha > 0):
-         score(u, i) = cos(p_u, v_i) * pop_i ** pop_alpha
-     where pop_i = log(1 + #likes of movie i) / max(...), in [0, 1].
-     The similarity is still purely content-based; popularity only re-weights
-     the ranking of the candidates.
    - return the top 5.
 
 The same `ContentRecommender` class is used by the notebook, by evaluate.py
@@ -87,10 +81,8 @@ def column_labels(movies: pd.DataFrame) -> dict:
 
 
 class ContentRecommender:
-    def __init__(self, feature_weights: dict | None = None, like_threshold: float = C.LIKE_THRESHOLD,
-                 pop_alpha: float = 0.0):
+    def __init__(self, feature_weights: dict | None = None, like_threshold: float = C.LIKE_THRESHOLD):
         self.feature_weights = dict(C.FEATURE_WEIGHTS if feature_weights is None else feature_weights)
-        self.pop_alpha = pop_alpha
         self.like_threshold = like_threshold
         self.tfidf = None
         self.blocks = {}            # column name -> L2-normalised block matrix
@@ -184,11 +176,6 @@ class ContentRecommender:
         if no_like.any():
             W = W + sp.diags(no_like.astype(float)) @ self.rated.astype(np.float64)
         self.weights = W.tocsr()
-
-        # popularity prior: log-scaled number of likes, normalised to [0, 1]
-        likes = np.bincount(cols[vals >= self.like_threshold], minlength=n_i).astype(float)
-        lp = np.log1p(likes)
-        self.popularity = lp / lp.max() if lp.max() > 0 else lp
         return self
 
     def has_user(self, user_id: str) -> bool:
@@ -216,16 +203,9 @@ class ContentRecommender:
             return P.toarray() @ D.T
         return (P @ self.item_matrix.T).toarray()
 
-    def rank_scores(self, user_rows: np.ndarray):
-        """Final ranking score = cosine similarity (x popularity^alpha if alpha > 0)."""
-        S = self.score_users(user_rows)
-        if self.pop_alpha > 0:
-            S = S * self.popularity ** self.pop_alpha
-        return S
-
     def top_k_rows(self, user_rows: np.ndarray, k: int = C.TOP_K, exclude_rated=True):
         """Indices and scores of the k best unseen movies for a batch of users."""
-        S = self.rank_scores(user_rows)
+        S = self.score_users(user_rows)
         if exclude_rated:
             R = self.rated[user_rows].tocoo()
             S[R.row, R.col] = -np.inf                      # never recommend a seen movie
@@ -249,9 +229,7 @@ class ContentRecommender:
         out = self.movies.iloc[items][["movie_id", "movie_title", "year_released", "genres",
                                        "original_language", "overview", "image_url"]].copy()
         out.insert(0, "rank", np.arange(1, len(items) + 1))
-        cos = self.score_users(np.array([u]))[0, items]
-        out["similarity"] = np.round(cos, 4)                 # content (cosine) similarity
-        out["score"] = np.round(scores, 4)                   # final ranking score
+        out["similarity"] = np.round(scores, 4)              # cosine similarity = ranking score
         out["because_you_liked"] = because
         return out.reset_index(drop=True)
 

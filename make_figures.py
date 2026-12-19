@@ -56,7 +56,7 @@ def fig_pipeline():
     box(R, 79, W, H, "2  Preprocessing", "broken rows, missing values,\nduplicate films merged, filters,\nper-user 80/20 split", BLUE)
     box(R, 53, W, H, "3  Weighted columns", "genres, overview\n(TF-IDF \u2192 LSA), decade, rating,\nlanguage, country, runtime", BLUE)
     box(L, 53, W, H, "4  User profile", "liked movies (r \u2265 7)\nweighted mean, w = r \u2212 6\nL2-normalised", BLUE)
-    box(L, 27, W, H, "5  Similarity & top-5", "cosine(profile, movie)\n(optional \u00d7 popularity^\u03b1)\nrated removed, top 5", ORANGE)
+    box(L, 27, W, H, "5  Similarity & top-5", "cosine(profile, movie)\nrated movies removed\nhighest 5 returned", ORANGE)
     box(R, 27, W, H, "6  Streamlit GUI", "user ID + Recommend button\ntitle, year, genres\nmessage for unknown IDs", ORANGE)
     box(L, 1, 98, 19, "Evaluation", "validation (TRAIN only): similarity \u2265 0.70, genres \u2265 30 %,\n"
         "overview \u2265 10 %, no column > 50 %  \u2192  best MAP@5\nTEST: P@5, R@5/10, MAP@5", AQUA)

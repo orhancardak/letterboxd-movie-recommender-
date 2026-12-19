@@ -39,21 +39,14 @@ except FileNotFoundError:
     st.error("Model files not found. Run `python prepare.py` and `python evaluate.py` first.")
     st.stop()
 
-TUNED_ALPHA = getattr(rec, "tuned_pop_alpha", C.POP_ALPHA)
 USER_RE = re.compile(r"^[A-Za-z0-9_\-\.]{1,40}$")
 
 # ------------------------------------------------------------ sidebar
 with st.sidebar:
-    st.header("Settings")
-    mode = st.radio("Ranking method",
-                    ["Content similarity (main model)", "Content + popularity"],
-                    help="Both use the cosine similarity between the user profile and the movie "
-                         "vectors (weighted columns: genres, overview TF-IDF/LSA, decade, TMDB "
-                         "rating band, language). The main model ranks by this similarity only; "
-                         "the second option also weights the ranking by movie popularity "
-                         f"(alpha = {TUNED_ALPHA:g}).")
-    st.divider()
-    st.caption("Model")
+    st.header("Model")
+    st.caption("Ranking: cosine similarity between the user profile and each movie vector "
+               "(weighted columns: genres, overview TF-IDF/LSA, decade, rating, language, "
+               "country, runtime).")
     st.write(f"Catalog: **{len(rec.movies):,}** movies")
     st.write(f"Users: **{len(rec._users):,}**")
     st.write(f"Features: **{rec.item_matrix.shape[1]:,}**")
@@ -97,14 +90,12 @@ if go:
         st.stop()
 
     # ---------------- recommendation
-    rec.pop_alpha = TUNED_ALPHA if mode.startswith("Content +") else 0.0
     recs = rec.recommend(user_id, k=C.TOP_K)
-    rec.pop_alpha = 0.0
 
     name = users.set_index("user_id")["display_name"].get(user_id, None)
     n_rated = int(rec.rated[rec._users.get_loc(user_id)].sum())
     st.subheader(f"Top-5 recommendations for {name or user_id}" + (f" (@{user_id})" if name else ""))
-    st.caption(f"{n_rated:,} rated movies in the catalog · ranking: {mode}")
+    st.caption(f"{n_rated:,} rated movies in the catalog · ranked by content similarity")
 
     for _, r in recs.iterrows():
         with st.container(border=True):

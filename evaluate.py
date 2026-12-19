@@ -21,15 +21,12 @@ Weight selection (validation only, the test set is never used for tuning)
     refines every column weight on config.WEIGHT_GRID around the best setting.
   * Rule: among all settings with Similarity@5 >= 0.70, no column share above 50 %,
     genres share >= 30 % and overview share >= 10 %, choose the highest MAP@5.
-  * The popularity exponent alpha of the optional popularity-aware ranking is then
-    chosen with the same weights (Similarity@5 >= 0.70, highest MAP@5).
 
 Compared methods on the test set
   * Random, Popularity                         non-personalised baselines
   * CB TF-IDF only / CB genres only            single-column content models
-  * CB TF-IDF + genres (+ popularity)          first version of the model
+  * CB TF-IDF + genres                         first version of the model
   * CB all columns (final model)               tuned column weights, LSA overview
-  * CB all columns + popularity                optional popularity-aware ranking
 """
 import json
 import time
@@ -46,7 +43,6 @@ EVAL_K = 10                     # lists of 10 are produced so Recall@10 can be r
 BATCH = 1000
 VAL_USERS = 2000                # users sampled for validation (speed)
 FIRST_VERSION_GENRE_WEIGHT = 0.25   # first model: raw TF-IDF + 0.25 x genres
-FIRST_VERSION_ALPHA = 8.0
 
 
 # ============================================================ helpers
@@ -71,7 +67,7 @@ def content_lists(rec: ContentRecommender, users: pd.Index, details=False):
     out, sims, div, parts = [], [], [], []
     for s in range(0, len(rows), BATCH):
         S = rec.score_users(rows[s:s + BATCH])                    # cosine similarity
-        F = S * rec.popularity ** rec.pop_alpha if rec.pop_alpha > 0 else S.copy()
+        F = S.copy()
         R = rec.rated[rows[s:s + BATCH]].tocoo()
         F[R.row, R.col] = -np.inf                                 # exclude rated movies
         top = np.argpartition(-F, EVAL_K, axis=1)[:, :EVAL_K]
@@ -121,9 +117,8 @@ def random_lists(rec: ContentRecommender, users: pd.Index, seed=C.RANDOM_SEED) -
     return out
 
 
-def configure(rec, weights: dict, alpha: float):
+def configure(rec, weights: dict):
     rec.set_feature_weights(weights)
-    rec.pop_alpha = alpha
     return rec
 
 
@@ -142,7 +137,7 @@ def search_weights(rec, vu, vrel):
     def run(w, stage):
         key = tuple(w[n] for n in FEATURES)
         if key not in cache:
-            lists, sim, extra = content_lists(configure(rec, w, 0.0), vu, details=True)
+            lists, sim, extra = content_lists(configure(rec, w), vu, details=True)
             m, _ = evaluate_lists(lists, vrel, C.TOP_K)
             cache[key] = {"stage": stage, **{f"w_{n}": w[n] for n in FEATURES},
                           "Similarity@5": sim, **extra, **m}
@@ -182,16 +177,7 @@ def search_weights(rec, vu, vrel):
         if not improved:
             break
 
-    alphas = []                                                   # popularity-aware variant
-    for a in C.ALPHA_GRID:
-        lists, sim = content_lists(configure(rec, best_w, float(a)), vu)
-        m, _ = evaluate_lists(lists, vrel, C.TOP_K)
-        alphas.append({"pop_alpha": float(a), "Similarity@5": sim, **m})
-    al = pd.DataFrame(alphas)
-    ok = al[al["Similarity@5"] >= C.SIMILARITY_TARGET]
-    best_a = float((ok if len(ok) else al).sort_values("MAP@5").iloc[-1]["pop_alpha"])
-    print(al.round(4).to_string(index=False))
-    return best_w, best_a, best, pd.DataFrame(log), al
+    return best_w, best, pd.DataFrame(log)
 
 
 # ============================================================ main
@@ -213,10 +199,9 @@ def main():
     sub_train, sub_val = train_test_split_per_user(sub, C.TEST_SIZE, C.RANDOM_SEED + 1)
     rec.fit_ratings(sub_train)
     vu, vrel = eval_users(sub_val, rec)
-    best_w, best_a, best_val, log, alpha_log = search_weights(rec, vu, vrel)
+    best_w, best_val, log = search_weights(rec, vu, vrel)
     log.to_csv(C.RESULTS_DIR / "weight_search.csv", index=False)
-    alpha_log.to_csv(C.RESULTS_DIR / "alpha_search.csv", index=False)
-    print(f"Selected weights {best_w}, alpha {best_a} "
+    print(f"Selected weights {best_w} "
           f"(validation Similarity@5={best_val['Similarity@5']:.3f}, MAP@5={best_val['MAP@5']:.4f}, "
           f"{len(log)} configurations)")
 
@@ -229,17 +214,15 @@ def main():
     raw_tfidf = rec.text_matrix                                   # raw TF-IDF (no LSA)
     first = sp.hstack([raw_tfidf, FIRST_VERSION_GENRE_WEIGHT * rec.blocks["genres"]])
     methods = {
-        "Random": ("baseline", None, None),
-        "Popularity": ("baseline", None, None),
-        "CB (TF-IDF only)": ("matrix", raw_tfidf, 0.0),
-        "CB (genres only)": ("cb", only("genres"), 0.0),
-        "CB (TF-IDF + genres)": ("matrix", first, 0.0),
-        "CB (TF-IDF + genres) + popularity": ("matrix", first, FIRST_VERSION_ALPHA),
-        "CB (all columns)": ("cb", best_w, 0.0),
-        "CB (all columns) + popularity": ("cb", best_w, best_a),
+        "Random": ("baseline", None),
+        "Popularity": ("baseline", None),
+        "CB (TF-IDF only)": ("matrix", raw_tfidf),
+        "CB (genres only)": ("cb", only("genres")),
+        "CB (TF-IDF + genres)": ("matrix", first),
+        "CB (all columns)": ("cb", best_w),
     }
     results, per_user = [], {}
-    for name, (kind, w, a) in methods.items():
+    for name, (kind, w) in methods.items():
         t = time.time()
         if name == "Random":
             lists, sim = random_lists(rec, users), np.nan
@@ -247,11 +230,10 @@ def main():
             lists, sim = popularity_lists(rec, train, users), np.nan
         elif kind == "matrix":
             rec.set_item_matrix(w)
-            rec.pop_alpha = a
             lists, sim = content_lists(rec, users)
             extra = {"Diversity@5": np.nan}
         else:
-            lists, sim, extra = content_lists(configure(rec, w, a), users, details=True)
+            lists, sim, extra = content_lists(configure(rec, w), users, details=True)
         m, pu = evaluate_lists(lists, rel, C.TOP_K)
         m["Coverage@5"] = len({x for l in lists for x in l[:C.TOP_K]}) / len(rec.movies)
         m["Similarity@5"] = sim
@@ -271,10 +253,9 @@ def main():
     # ------------------------------------------------ 3. final model for the GUI
     # Same class and tuned parameters; the profile is built from ALL of a user's
     # ratings (train + test) because the GUI does not evaluate.
-    configure(rec, best_w, 0.0).fit_ratings(ratings)             # pure content ranking by default
-    rec.tuned_pop_alpha = best_a                                  # used by the GUI's optional mode
+    configure(rec, best_w).fit_ratings(ratings)
     rec.save()
-    summary = {"selected_weights": best_w, "selected_pop_alpha": best_a,
+    summary = {"selected_weights": best_w,
                "validation_similarity5": best_val["Similarity@5"], "validation_map5": best_val["MAP@5"],
                "validation_shares": {n: best_val[f"share_{n}"] for n in FEATURES},
                "validation_diversity5": best_val["Diversity@5"],

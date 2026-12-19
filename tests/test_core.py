@@ -88,7 +88,7 @@ def toy_model(monkeypatch):
     import config as C
     monkeypatch.setattr(C, "TFIDF_MIN_DF", 1)   # toy corpus is too small for min_df=2
     monkeypatch.setattr(C, "TFIDF_MAX_DF", 1.0)
-    return ContentRecommender(pop_alpha=0.0).fit_features(movies).fit_ratings(ratings)
+    return ContentRecommender().fit_features(movies).fit_ratings(ratings)
 
 
 def test_recommend_returns_five_new_movies(toy_model):
