@@ -85,10 +85,13 @@ class ContentRecommender:
         self.feature_weights = dict(C.FEATURE_WEIGHTS if feature_weights is None else feature_weights)
         self.like_threshold = like_threshold
         self.tfidf = None
+        self.svd = None             # LSA (truncated SVD) of the TF-IDF matrix
+        self.text_matrix = None     # raw TF-IDF matrix of the overviews
         self.blocks = {}            # column name -> L2-normalised block matrix
         self.block_values = {}      # column name -> category names of the block
         self.movies = None          # catalog (DataFrame)
         self.item_matrix = None     # sparse (n_movies x n_features), rows L2-normalised
+        self.block_slices = {}      # column name -> columns of item_matrix
         self.movie_index = None     # movie_id -> row number
         self.user_ratings = None    # ratings used for profiles (DataFrame)
 

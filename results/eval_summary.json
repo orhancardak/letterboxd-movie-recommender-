@@ -29,7 +29,7 @@
   "tfidf_vocabulary": 20000,
   "lsa_components": 100,
   "lsa_explained_variance": 0.09079484263184005,
-  "runtime_seconds": 517.7,
+  "runtime_seconds": 491.4,
   "recall5_upper_bound": 0.1124,
   "median_relevant_per_user": 103.0
 }

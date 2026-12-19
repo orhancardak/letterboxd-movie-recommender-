@@ -73,7 +73,7 @@ Test set: 7,283 users, 1.76 M held-out ratings. A movie counts as relevant if th
 
 4. **User profile:** rating-weighted mean of the vectors of the movies the user liked (rating ≥ 7), with weight `r − 6`.
 5. **Ranking:** cosine similarity between profile and every movie, already-rated movies excluded; the top 5 are returned.
-6. **Tuning and evaluation** (`evaluate.py`): the column weights are chosen on a validation split carved out of the training data (rule: highest MAP@5 among settings with similarity ≥ 0.70, genres ≥ 30 %, overview ≥ 10 % and no column > 50 % of the similarity); the test set is used once, for the final numbers.
+6. **Tuning and evaluation** (`evaluate.py`): the column weights are chosen on a validation split carved out of the training data (rule: highest MAP@5 among settings with similarity ≥ 0.70, genres ≥ 30 %, overview ≥ 10 % and no column > 50 % of the similarity); the test set is used once, for the final numbers. The model saved for the GUI keeps these weights and builds each profile from all of a user's ratings, so it never recommends a movie the user has already rated.
 
 <p align="center"><img src="figures/fig5_tuning.png" width="430" alt="Weight search"></p>
 
